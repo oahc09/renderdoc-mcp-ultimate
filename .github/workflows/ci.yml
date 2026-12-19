@@ -1,0 +1,25 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (mock backend; no RenderDoc on runners)
+        run: python -m unittest discover -s tests -v
+        env:
+          PYTHONPATH: src
+      - name: CLI smoke
+        run: |
+          python -m renderdoc_mcp_ultimate --version
+          python -m renderdoc_mcp_ultimate tools --profile core
+          python -m renderdoc_mcp_ultimate demo > /dev/null
+        env:
+          PYTHONPATH: src
