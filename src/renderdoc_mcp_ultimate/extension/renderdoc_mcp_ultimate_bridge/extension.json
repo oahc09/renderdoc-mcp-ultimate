@@ -1,4 +1,5 @@
 {
+  "extension_api": 1,
   "author": "renderdoc-mcp-ultimate",
   "description": "Live bridge letting the renderdoc-mcp-ultimate MCP server inspect the capture open in qrenderdoc.",
   "name": "RenderDoc MCP Ultimate Bridge",

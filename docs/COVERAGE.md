@@ -10,29 +10,29 @@ real-replay verification that did not happen.
 
 | RenderDoc API | Surface | Status |
 |---|---|---|
-| GetRootActions / action tree | list_events, get_event, find_events, frame_overview, list_passes | implemented, mock-verified, real UNVERIFIED |
-| SetFrameEvent | set_event (+ implicit cursor on most tools) | implemented, UNVERIFIED |
+| GetRootActions / action tree | list_events, get_event, find_events, frame_overview, list_passes | implemented, mock-verified, real verified (Vulkan/Win live bridge, 2026-12-19: list_events, frame_overview, list_passes) |
+| SetFrameEvent | set_event (+ implicit cursor on most tools) | implemented, real verified via implicit cursor (pick_pixel/export at event) |
 | GetPipelineState (common PipeState) | pipeline_state, get_bindings, vertex_inputs | implemented, UNVERIFIED |
 | GetVulkan/D3D11/D3D12/GLPipelineState | pipeline_state detail=full | implemented (generic serializer), UNVERIFIED |
 | GetDescriptorAccess / Locations / Stores / Descriptors / SamplerDescriptors | descriptors, get_bindings | implemented, UNVERIFIED |
 | GetShader / entry points / reflection / source | list_shaders, get_shader, search_shaders | implemented, UNVERIFIED |
 | DisassembleShader / targets | disassemble_shader | implemented, UNVERIFIED |
 | GetCBufferVariableContents | cbuffer_contents | implemented, UNVERIFIED |
-| GetResources / GetTextures / GetBuffers | list_resources, resource_info | implemented, UNVERIFIED |
+| GetResources / GetTextures / GetBuffers | list_resources, resource_info | implemented, real verified (resource_info; v1.47 has no ResourceId.FromString/int ctor — numeric ids now resolve via GetResources) |
 | GetUsage | resource_usage, find_events (reverse) | implemented, UNVERIFIED |
-| GetTextureData / SaveTexture | read_texture, export | implemented, UNVERIFIED |
+| GetTextureData / SaveTexture | read_texture, export | implemented, real verified (export render_target PNG) |
 | GetBufferData | read_buffer, export | implemented, UNVERIFIED |
-| PickPixel / PixelHistory | pick_pixel, sample_texture_region, pixel_history | implemented, mock-verified, real UNVERIFIED |
+| PickPixel / PixelHistory | pick_pixel, sample_texture_region, pixel_history | implemented, mock-verified, real verified (pick_pixel); pixel_history UNVERIFIED |
 | GetMinMax / GetHistogram | texture_stats | implemented, UNVERIFIED |
 | GetPostVSData | post_vs_data, mesh_info, export mesh | implemented, UNVERIFIED |
 | DebugPixel / DebugVertex / DebugThread / DebugMeshThread / ContinueDebug / FreeTrace | debug_shader (capped paging) | implemented, mock-verified, real UNVERIFIED |
-| EnumerateCounters / DescribeCounter / FetchCounters | counters, action_timings | implemented, UNVERIFIED |
-| GetDebugMessages | debug_messages, assert clean | implemented, UNVERIFIED |
+| EnumerateCounters / DescribeCounter / FetchCounters | counters, action_timings | implemented, real verified (action_timings/EventGPUDuration); other counters UNVERIFIED |
+| GetDebugMessages | debug_messages, assert clean | implemented, real verified (assert clean, 0 errors) |
 | GetStructuredFile / chunks | structured_query, get_event chunk | implemented, UNVERIFIED |
 | BuildCustomShader / BuildTargetShader / ReplaceResource / RemoveReplacement | shader_edit | implemented, UNVERIFIED |
 | AddFakeMarkers | open_capture fake_markers | implemented, UNVERIFIED |
 | ClearReplayCache / ReloadShaderDebugInfo / FileChanged / fatal error | replay_control | implemented, UNVERIFIED |
-| GetAPIProperties / frame info | capture_status, frame_overview | implemented, UNVERIFIED |
+| GetAPIProperties / frame info | capture_status, frame_overview | implemented, real verified |
 | CreateOutput / window systems (in-window preview) | — | not exposed: headless/agent use does not need a preview window; live UI covers it |
 | CreateRGPProfile | — | not exposed (AMD RGP-specific); candidate for expert profile |
 | ReplayLoop / CancelReplayLoop | internal to worker lifecycle | n/a |
@@ -57,9 +57,12 @@ real-replay verification that did not happen.
 | Mock end-to-end (open→overview→pipeline→pixel→analyze→diff→assert→export) | verified by tests, evidence=synthetic |
 | No-RenderDoc degradation (doctor + explicit errors) | verified by tests |
 | Extension install copy completeness | verified by tests |
-| Live qrenderdoc bridge on Windows/Linux | UNVERIFIED |
-| Real captures: Vulkan / D3D11 / D3D12 / GL / GLES | UNVERIFIED |
-| GPU counter values, shader-debug traces on real drivers | UNVERIFIED |
+| Live qrenderdoc bridge on Windows | verified 2026-12-19 (v1.47; required adding mandatory `extension_api: 1` to extension.json, which qrenderdoc silently skips otherwise) |
+| Live qrenderdoc bridge on Linux | UNVERIFIED |
+| Real captures: Vulkan | verified 2026-12-19 (pbr_demo frame 14951, 1280x720 4xMSAA, live bridge: open/status/overview/events/analyze/assert/pick_pixel/export/timings) |
+| Real captures: D3D11 / D3D12 / GL / GLES | UNVERIFIED |
+| GPU counter values on real drivers | EventGPUDuration verified (Vulkan/Win); values vary with replay warm-up (cold ~1.5 ms vs warm ~0.1 ms total for this frame) |
+| Shader-debug traces on real drivers | UNVERIFIED |
 
 ## Known limits (honest)
 
@@ -70,3 +73,8 @@ real-replay verification that did not happen.
   claimed; `analyze` findings are labelled heuristic where they guess.
 - One headless worker process serializes replay ops (RenderDoc replay is
   single-controller per capture); throughput work is future, correctness first.
+- MSAA attachments with `storeOp=DONT_CARE` read as undefined after
+  `vkCmdEndRendering`: pick/export at the last draw event of the pass, not at
+  the pass-boundary event (observed on the Vulkan capture above).
+- `analyze`'s uncompressed_texture heuristic also fires on render-target
+  attachments, which cannot be block-compressed; treat those hits as noise.

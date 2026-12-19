@@ -17,6 +17,7 @@ jobs:
         env:
           PYTHONPATH: src
       - name: CLI smoke
+        shell: bash
         run: |
           python -m renderdoc_mcp_ultimate --version
           python -m renderdoc_mcp_ultimate tools --profile core
