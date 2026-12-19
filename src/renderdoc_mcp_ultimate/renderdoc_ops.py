@@ -124,15 +124,23 @@ def _enum_by_name(rd, enum_name, value, default=None):
                   "Use search_api to list values.")
 
 
-def _resource_id(rd, value):
+def _resource_id(rd, value, session=None):
     if value is None:
         raise OpError("bad_params", "resource_id is required")
-    if not isinstance(value, str):
+    if not isinstance(value, (str, int)):
+        # Already a native ResourceId object from the backend.
         return value
     # Accept "ResourceId::123", "123", or a name resolved by caller.
-    text = value.strip()
+    text = str(value).strip()
     if text.startswith("ResourceId::"):
         text = text[len("ResourceId::"):]
+    # RenderDoc v1.47 exposes no FromString/int constructor on ResourceId;
+    # resolve numeric ids against the real resources enumerated by replay.
+    if text.isdigit() and session is not None:
+        want = "ResourceId::" + text
+        for res in _resources(None, session):
+            if str(res.resourceId) == want:
+                return res.resourceId
     try:
         return rd.ResourceId.FromString("ResourceId::" + text)
     except Exception:
@@ -140,7 +148,8 @@ def _resource_id(rd, value):
     try:
         return rd.ResourceId(int(text))
     except Exception:
-        raise OpError("bad_resource_id", "Cannot parse resource id %r" % value)
+        raise OpError("bad_resource_id", "Cannot parse resource id %r" % value,
+                      "Pass an id listed by list_resources, or use resource_name.")
 
 
 def _subresource(rd, params):
@@ -263,7 +272,7 @@ def _resolve_resource(state, session, params):
                           % (len(matches), params["resource_name"],
                              [str(m.resourceId) for m in matches[:8]]))
         return matches[0].resourceId
-    return _resource_id(rd, value)
+    return _resource_id(rd, value, session)
 
 
 def _stage(rd, params, default="Pixel"):
@@ -291,7 +300,7 @@ def _bound_shader(state, session, params):
     shader_id = None
     entry = params.get("entry_point") or ""
     if params.get("resource_id"):
-        shader_id = _resource_id(rd, params["resource_id"])
+        shader_id = _resource_id(rd, params["resource_id"], session)
     else:
         try:
             shader_id = ps.GetShader(stage)
@@ -422,7 +431,7 @@ def op_close_capture(state, params):
     session = state.session(params)
     for original in list(session.replacements):
         try:
-            session.controller.RemoveReplacement(_resource_id(state.require_rd(), original))
+            session.controller.RemoveReplacement(_resource_id(state.require_rd(), original, session))
         except Exception:
             pass
     try:
@@ -1360,9 +1369,9 @@ def op_shader_edit(state, params):
     if mode == "restore_all":
         restored = []
         for original, replacement in list(session.replacements.items()):
-            c.RemoveReplacement(_resource_id(rd, original))
+            c.RemoveReplacement(_resource_id(rd, original, session))
             try:
-                c.FreeTargetResource(_resource_id(rd, replacement))
+                c.FreeTargetResource(_resource_id(rd, replacement, session))
             except Exception:
                 pass
             restored.append(original)
@@ -1371,10 +1380,10 @@ def op_shader_edit(state, params):
     if mode == "restore":
         original = params["resource_id"]
         replacement = session.replacements.pop(original, None)
-        c.RemoveReplacement(_resource_id(rd, original))
+        c.RemoveReplacement(_resource_id(rd, original, session))
         if replacement:
             try:
-                c.FreeTargetResource(_resource_id(rd, replacement))
+                c.FreeTargetResource(_resource_id(rd, replacement, session))
             except Exception:
                 pass
         return {"restored": original}
@@ -1398,7 +1407,7 @@ def op_shader_edit(state, params):
             if not original:
                 _, bound_id, _, _ = _bound_shader(state, session, params)
                 original = str(bound_id)
-            c.ReplaceResource(_resource_id(rd, original), new_id)
+            c.ReplaceResource(_resource_id(rd, original, session), new_id)
             session.replacements[original] = str(new_id)
             out["replaced"] = original
             out["note"] = "Subsequent replay uses the replacement; restore with mode=restore."
