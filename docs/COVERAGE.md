@@ -78,3 +78,11 @@ real-replay verification that did not happen.
   the pass-boundary event (observed on the Vulkan capture above).
 - `analyze`'s uncompressed_texture heuristic also fires on render-target
   attachments, which cannot be block-compressed; treat those hits as noise.
+- Post-review fixes (live `view_texture` session binding, replacement-shader
+  lifecycle/canonical keys, leading-zero id normalization) are regression-
+  verified against a faked v1.47 API surface (tests/test_resource_ids.py);
+  live re-verification awaits a new capture — the original temp .rdc was
+  auto-deleted by RenderDoc when the last qrenderdoc window closed.
+- qrenderdoc rewrites UI.config on exit: an instance started before the
+  bridge was enabled drops it from AlwaysLoad_Extensions when it closes.
+  Re-enable after such an exit, or restart all instances after installing.
