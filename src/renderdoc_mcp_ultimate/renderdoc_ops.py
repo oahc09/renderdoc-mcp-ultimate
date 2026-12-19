@@ -41,7 +41,10 @@ class Session(object):
         self.cap_file = cap_file
         self.controller = controller
         self.current_event = None
-        self.replacements = {}  # original id str -> replacement id str
+        # canonical original id str -> native replacement ResourceId.
+        # Native ids are kept because BuildTargetShader results are not in
+        # GetResources(), so string ids cannot be re-resolved on v1.47.
+        self.replacements = {}
         self.opened_at = time.time()
         self._actions = None
         self._resources = None
@@ -134,6 +137,8 @@ def _resource_id(rd, value, session=None):
     text = str(value).strip()
     if text.startswith("ResourceId::"):
         text = text[len("ResourceId::"):]
+    if text.isdigit():
+        text = str(int(text))  # canonical form: no leading zeros
     # RenderDoc v1.47 exposes no FromString/int constructor on ResourceId;
     # resolve numeric ids against the real resources enumerated by replay.
     if text.isdigit() and session is not None:
@@ -1379,9 +1384,12 @@ def op_shader_edit(state, params):
         return {"restored": restored}
     if mode == "restore":
         original = params["resource_id"]
-        replacement = session.replacements.pop(original, None)
-        c.RemoveReplacement(_resource_id(rd, original, session))
-        if replacement:
+        original_id = _resource_id(rd, original, session)
+        replacement = session.replacements.pop(str(original_id), None)
+        if replacement is None:
+            replacement = session.replacements.pop(original, None)
+        c.RemoveReplacement(original_id)
+        if replacement is not None:
             try:
                 c.FreeTargetResource(_resource_id(rd, replacement, session))
             except Exception:
@@ -1407,9 +1415,10 @@ def op_shader_edit(state, params):
             if not original:
                 _, bound_id, _, _ = _bound_shader(state, session, params)
                 original = str(bound_id)
-            c.ReplaceResource(_resource_id(rd, original, session), new_id)
-            session.replacements[original] = str(new_id)
-            out["replaced"] = original
+            original_id = _resource_id(rd, original, session)
+            c.ReplaceResource(original_id, new_id)
+            session.replacements[str(original_id)] = new_id
+            out["replaced"] = str(original_id)
             out["note"] = "Subsequent replay uses the replacement; restore with mode=restore."
         return out
     raise OpError("bad_params", "mode must be encodings|build|replace|restore|restore_all")

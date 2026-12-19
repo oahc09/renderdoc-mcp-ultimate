@@ -2,8 +2,15 @@
 
 ## 1.0.1 — 2026-12-19
 
-Refactor only; no tool behaviour change.
+Refactor plus RenderDoc v1.47 live-bridge compatibility fixes.
 
+- Fix: numeric resource ids resolve against `GetResources()` on RenderDoc
+  v1.47 (its `ResourceId` exposes no `FromString`/int constructor);
+  `shader_edit` keeps native replacement ids so restore can free them, and
+  the live `view_texture` action resolves ids through the live session.
+- Fix: `extension.json` declares the mandatory `extension_api: 1` so
+  qrenderdoc actually loads the bridge extension.
+- CI: unit tests + CLI smoke on Linux/Windows/macOS × py3.10/3.12.
 - Modules renamed for clarity: `rdops`→`renderdoc_ops`, `serialize`→`jsonable`,
   `worker_main`→`headless_worker`, `protocol`→`mcp_protocol`,
   `server`→`transports`, `tools`→`tool_registry`, `router`→`backend_router`,

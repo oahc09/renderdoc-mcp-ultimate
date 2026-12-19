@@ -99,9 +99,11 @@ def _live_ui(params):
         return {"current_event": int(params["event_id"])}
     if action == "view_texture":
         # Best-effort: texture viewer APIs vary by version; report honestly.
+        _ensure_session()
         try:
             import renderdoc as rd
-            rid = renderdoc_ops._resource_id(rd, params["resource_id"])
+            rid = renderdoc_ops._resource_id(rd, params["resource_id"],
+                                             _state.sessions.get("live"))
             viewer = _ctx.GetTextureViewer()
             if viewer is not None and hasattr(viewer, "ViewTexture"):
                 viewer.ViewTexture(rid, 0, 0)
