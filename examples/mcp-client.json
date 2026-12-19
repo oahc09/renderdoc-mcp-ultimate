@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "renderdoc": {
+      "args": [
+        "--profile",
+        "core"
+      ],
+      "command": "renderdoc-mcp-ultimate",
+      "env": {
+        "RENDERDOC_PATH": "C:/Program Files/RenderDoc"
+      }
+    },
+    "renderdoc-full-http": {
+      "headers": {
+        "Authorization": "Bearer ${RENDERDOC_MCP_TOKEN}"
+      },
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}

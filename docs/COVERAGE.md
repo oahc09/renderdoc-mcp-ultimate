@@ -1,0 +1,72 @@
+# RenderDoc coverage ledger
+
+Target: **RenderDoc v1.47** (2026-10-31). Status vocabulary:
+**implemented** (code written against the documented API) ·
+**verified** (exercised by tests here) · **UNVERIFIED** (needs a machine with
+RenderDoc + GPU; the build environment has neither). Nothing below claims
+real-replay verification that did not happen.
+
+## ReplayController → tool/op
+
+| RenderDoc API | Surface | Status |
+|---|---|---|
+| GetRootActions / action tree | list_events, get_event, find_events, frame_overview, list_passes | implemented, mock-verified, real UNVERIFIED |
+| SetFrameEvent | set_event (+ implicit cursor on most tools) | implemented, UNVERIFIED |
+| GetPipelineState (common PipeState) | pipeline_state, get_bindings, vertex_inputs | implemented, UNVERIFIED |
+| GetVulkan/D3D11/D3D12/GLPipelineState | pipeline_state detail=full | implemented (generic serializer), UNVERIFIED |
+| GetDescriptorAccess / Locations / Stores / Descriptors / SamplerDescriptors | descriptors, get_bindings | implemented, UNVERIFIED |
+| GetShader / entry points / reflection / source | list_shaders, get_shader, search_shaders | implemented, UNVERIFIED |
+| DisassembleShader / targets | disassemble_shader | implemented, UNVERIFIED |
+| GetCBufferVariableContents | cbuffer_contents | implemented, UNVERIFIED |
+| GetResources / GetTextures / GetBuffers | list_resources, resource_info | implemented, UNVERIFIED |
+| GetUsage | resource_usage, find_events (reverse) | implemented, UNVERIFIED |
+| GetTextureData / SaveTexture | read_texture, export | implemented, UNVERIFIED |
+| GetBufferData | read_buffer, export | implemented, UNVERIFIED |
+| PickPixel / PixelHistory | pick_pixel, sample_texture_region, pixel_history | implemented, mock-verified, real UNVERIFIED |
+| GetMinMax / GetHistogram | texture_stats | implemented, UNVERIFIED |
+| GetPostVSData | post_vs_data, mesh_info, export mesh | implemented, UNVERIFIED |
+| DebugPixel / DebugVertex / DebugThread / DebugMeshThread / ContinueDebug / FreeTrace | debug_shader (capped paging) | implemented, mock-verified, real UNVERIFIED |
+| EnumerateCounters / DescribeCounter / FetchCounters | counters, action_timings | implemented, UNVERIFIED |
+| GetDebugMessages | debug_messages, assert clean | implemented, UNVERIFIED |
+| GetStructuredFile / chunks | structured_query, get_event chunk | implemented, UNVERIFIED |
+| BuildCustomShader / BuildTargetShader / ReplaceResource / RemoveReplacement | shader_edit | implemented, UNVERIFIED |
+| AddFakeMarkers | open_capture fake_markers | implemented, UNVERIFIED |
+| ClearReplayCache / ReloadShaderDebugInfo / FileChanged / fatal error | replay_control | implemented, UNVERIFIED |
+| GetAPIProperties / frame info | capture_status, frame_overview | implemented, UNVERIFIED |
+| CreateOutput / window systems (in-window preview) | — | not exposed: headless/agent use does not need a preview window; live UI covers it |
+| CreateRGPProfile | — | not exposed (AMD RGP-specific); candidate for expert profile |
+| ReplayLoop / CancelReplayLoop | internal to worker lifecycle | n/a |
+
+## CaptureFile / device / CLI
+
+| Capability | Surface | Status |
+|---|---|---|
+| OpenFile metadata, sections list/extract, dependencies embed/remove | capture_info, capture_sections | implemented, UNVERIFIED |
+| Convert | convert_capture (API, renderdoccmd fallback) | implemented, UNVERIFIED |
+| renderdoccmd capture / inject / thumb / version | capture_frame, thumbnail, doctor | implemented, UNVERIFIED (no renderdoccmd here) |
+| Device protocols / remote devices (Android) | list_targets | implemented, UNVERIFIED; Android scripting is fragile upstream — labelled as such |
+| Remote replay server | — | not exposed in 1.0; list_targets reports devices only |
+
+## Protocol / product
+
+| Capability | Status |
+|---|---|
+| MCP legacy 2024-11-05 … 2025-11-25 (stdio + HTTP session) | verified by tests |
+| MCP modern 2026-07-28 (discover, _meta, headers, -32020/-32022) | verified by tests |
+| Tool profiles core 28 / full 53 / expert 55, eval gating | verified by tests |
+| Mock end-to-end (open→overview→pipeline→pixel→analyze→diff→assert→export) | verified by tests, evidence=synthetic |
+| No-RenderDoc degradation (doctor + explicit errors) | verified by tests |
+| Extension install copy completeness | verified by tests |
+| Live qrenderdoc bridge on Windows/Linux | UNVERIFIED |
+| Real captures: Vulkan / D3D11 / D3D12 / GL / GLES | UNVERIFIED |
+| GPU counter values, shader-debug traces on real drivers | UNVERIFIED |
+
+## Known limits (honest)
+
+- Passes are derived from marker regions; captures without markers get one
+  synthetic pass (labelled derived). `fake_markers` helps.
+- Unity export is an import-ready manifest + assets, not a `.unitypackage`.
+- Texture-purpose/lighting "analysis" from prior art is deliberately not
+  claimed; `analyze` findings are labelled heuristic where they guess.
+- One headless worker process serializes replay ops (RenderDoc replay is
+  single-controller per capture); throughput work is future, correctness first.

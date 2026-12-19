@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+*.rdc
+.pytest_cache/
+
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
