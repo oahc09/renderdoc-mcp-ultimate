@@ -4,8 +4,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from renderdoc_mcp_ultimate.protocol import Protocol, META_PROTOCOL
-from renderdoc_mcp_ultimate.router import Router
+from renderdoc_mcp_ultimate.mcp_protocol import McpProtocol, META_PROTOCOL
+from renderdoc_mcp_ultimate.backend_router import BackendRouter
 
 
 def modern(method, params=None, req_id=1):
@@ -19,7 +19,7 @@ def modern(method, params=None, req_id=1):
 
 class LegacyTest(unittest.TestCase):
     def setUp(self):
-        self.proto = Protocol(Router(mock=True), "full")
+        self.proto = McpProtocol(BackendRouter(mock=True), "full")
 
     def test_initialize_negotiates_legacy(self):
         resp = self.proto.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -53,7 +53,7 @@ class LegacyTest(unittest.TestCase):
 
 class ModernTest(unittest.TestCase):
     def setUp(self):
-        self.proto = Protocol(Router(mock=True), "full")
+        self.proto = McpProtocol(BackendRouter(mock=True), "full")
 
     def test_discover(self):
         resp = self.proto.handle(modern("server/discover"))
@@ -88,22 +88,22 @@ class ModernTest(unittest.TestCase):
 
 class ProfileTest(unittest.TestCase):
     def test_core_is_smaller_than_full(self):
-        core = Protocol(Router(mock=True), "core").handle(
+        core = McpProtocol(BackendRouter(mock=True), "core").handle(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
-        full = Protocol(Router(mock=True), "full").handle(
+        full = McpProtocol(BackendRouter(mock=True), "full").handle(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
         self.assertLess(len(core), len(full))
         self.assertEqual(len(core), 28)
 
     def test_tool_outside_profile_is_tool_error(self):
-        proto = Protocol(Router(mock=True), "core")
+        proto = McpProtocol(BackendRouter(mock=True), "core")
         resp = proto.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                              "params": {"name": "eval_python",
                                         "arguments": {"code": "1"}}})
         self.assertTrue(resp["result"]["isError"])
 
     def test_unknown_tool_is_tool_error(self):
-        proto = Protocol(Router(mock=True), "full")
+        proto = McpProtocol(BackendRouter(mock=True), "full")
         resp = proto.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                              "params": {"name": "nope", "arguments": {}}})
         self.assertTrue(resp["result"]["isError"])
@@ -111,7 +111,7 @@ class ProfileTest(unittest.TestCase):
 
 class ResourcesPromptsTest(unittest.TestCase):
     def setUp(self):
-        self.proto = Protocol(Router(mock=True), "full")
+        self.proto = McpProtocol(BackendRouter(mock=True), "full")
 
     def test_resources_and_read(self):
         listed = self.proto.handle({"jsonrpc": "2.0", "id": 1,

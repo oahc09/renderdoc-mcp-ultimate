@@ -3,5 +3,5 @@
   "description": "Live bridge letting the renderdoc-mcp-ultimate MCP server inspect the capture open in qrenderdoc.",
   "name": "RenderDoc MCP Ultimate Bridge",
   "url": "https://github.com/oahc09/renderdoc-mcp-ultimate",
-  "version": "1.0.0"
+  "version": "1.0.1"
 }

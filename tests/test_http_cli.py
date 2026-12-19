@@ -11,19 +11,19 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from renderdoc_mcp_ultimate.cli import install_extension, _client_config
-from renderdoc_mcp_ultimate.router import Router
-from renderdoc_mcp_ultimate.serialize import to_jsonable as serialize
-from renderdoc_mcp_ultimate.server import _Handler
+from renderdoc_mcp_ultimate.backend_router import BackendRouter
+from renderdoc_mcp_ultimate.jsonable import to_jsonable
+from renderdoc_mcp_ultimate.transports import _Handler
 
 
-class SerializeTest(unittest.TestCase):
+class JsonableTest(unittest.TestCase):
     def test_caps_and_special_values(self):
-        self.assertEqual(serialize(float("nan")), "NaN")
-        big = serialize(b"x" * 1000000)
+        self.assertEqual(to_jsonable(float("nan")), "NaN")
+        big = to_jsonable(b"x" * 1000000)
         self.assertTrue(big["truncated"])
-        long_text = serialize("a" * 50000)
+        long_text = to_jsonable("a" * 50000)
         self.assertTrue(long_text["truncated"])
-        many = serialize(list(range(1000)))
+        many = to_jsonable(list(range(1000)))
         self.assertTrue(many["truncated"])
         self.assertEqual(many["total"], 1000)
 
@@ -31,13 +31,13 @@ class SerializeTest(unittest.TestCase):
         class Fake:
             width = 1920
             height = 1080
-        self.assertEqual(serialize(Fake()), {"width": 1920, "height": 1080})
+        self.assertEqual(to_jsonable(Fake()), {"width": 1920, "height": 1080})
 
 
 class HttpTest(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.server.router = Router(mock=True)
+        self.server.router = BackendRouter(mock=True)
         self.server.profile = "core"
         self.server.token = None
         self.server.debug = False
@@ -72,9 +72,9 @@ class HttpTest(unittest.TestCase):
                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                        "io.modelcontextprotocol/clientCapabilities": {}}}}
         status, _, body = self.post(payload, {
-            "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover"})
+            "MCP-McpProtocol-Version": "2026-07-28", "Mcp-Method": "server/discover"})
         self.assertEqual(body["result"]["resultType"], "complete")
-        _, _, body = self.post(payload, {"MCP-Protocol-Version": "2025-11-25"})
+        _, _, body = self.post(payload, {"MCP-McpProtocol-Version": "2025-11-25"})
         self.assertEqual(body["error"]["code"], -32020)
 
     def test_token_auth(self):
@@ -113,7 +113,7 @@ class CliTest(unittest.TestCase):
     def test_install_extension_copies_shared_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = install_extension(tmp)
-            for name in ("__init__.py", "extension.json", "rdops.py", "serialize.py"):
+            for name in ("__init__.py", "extension.json", "renderdoc_ops.py", "jsonable.py"):
                 self.assertTrue(os.path.isfile(os.path.join(dest, name)), name)
 
 

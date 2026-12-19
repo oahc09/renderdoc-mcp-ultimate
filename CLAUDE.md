@@ -9,7 +9,7 @@ Quick reminders:
 - Tests: `PYTHONPATH=src python3 -m unittest discover -s tests`
   (mock backend, no RenderDoc needed; results are `evidence: "synthetic"`).
 - Zero runtime dependencies; do not add an MCP SDK.
-- `rdops.py` / `serialize.py` / `worker_main.py` / extension stay
+- `renderdoc_ops.py` / `jsonable.py` / `headless_worker.py` / extension stay
   Python 3.8-compatible; the two extension copies must not drift.
 - Evidence labels (`measured|derived|estimated|heuristic|synthetic`) are
   product surface — never present a heuristic or mock result as measured.

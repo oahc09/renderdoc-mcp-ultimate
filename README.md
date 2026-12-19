@@ -130,7 +130,7 @@ real captures (Vulkan/D3D11/D3D12/GL/GLES, Android) are welcome.
 ## Repository layout
 
 ```
-src/renderdoc_mcp_ultimate/   server, protocol, tools, router, backends, rdops
+src/renderdoc_mcp_ultimate/   cli, transports, mcp_protocol, tool_registry, backend_router, backends, renderdoc_ops
 extension/                    qrenderdoc live bridge (install-extension copies it)
 docs/                         AUDIT · DESIGN · PROTOCOL · TOOLS · COVERAGE
 tests/                        unittest suite (mock backend, no RenderDoc needed)

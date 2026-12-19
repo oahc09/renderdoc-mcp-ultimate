@@ -29,9 +29,9 @@ labelled `evidence: "synthetic"`. Never present mock results as real replay.
 
 ```
 src/renderdoc_mcp_ultimate/
-  cli.py server.py protocol.py tools.py router.py discovery.py analysis.py
-  rdops.py serialize.py worker_main.py     # Python 3.8-compatible (see below)
-  backends/  worker.py bridge.py cli.py mock.py
+  cli.py transports.py mcp_protocol.py tool_registry.py backend_router.py install_discovery.py diagnostics.py
+  renderdoc_ops.py jsonable.py headless_worker.py     # Python 3.8-compatible (see below)
+  backends/  headless.py live_bridge.py renderdoccmd.py synthetic.py
   extension/renderdoc_mcp_ultimate_bridge/ # packaged copy of the qrenderdoc extension
 extension/renderdoc_mcp_ultimate_bridge/   # repo-visible copy (must not drift)
 docs/  AUDIT DESIGN PROTOCOL TOOLS COVERAGE
@@ -43,8 +43,8 @@ skills/renderdoc-ultimate/SKILL.md         # agent workflow skill
 
 1. **Zero runtime dependencies.** Standard library only, Python ≥ 3.10 for
    the server. Do not add an MCP SDK; the wire protocol is implemented in
-   `protocol.py` on purpose (SDKs pin one protocol era).
-2. **`rdops.py`, `serialize.py`, `worker_main.py` and the extension
+   `mcp_protocol.py` on purpose (SDKs pin one protocol era).
+2. **`renderdoc_ops.py`, `jsonable.py`, `headless_worker.py` and the extension
    `__init__.py` must stay Python 3.8-compatible** — they run inside
    RenderDoc's bundled interpreter (3.8 in v1.46+) and are copied verbatim
    into the qrenderdoc extension. No `match`, no `X | Y` annotations, no
@@ -73,9 +73,9 @@ skills/renderdoc-ultimate/SKILL.md         # agent workflow skill
 
 ## Adding a tool
 
-1. Implement the op in `rdops.py` (real backend) **and** `backends/mock.py`
-   (synthetic), or as a composite handler in `tools.py` over existing ops.
-2. Register in `tools.py` with profile, schema, read-only/destructive hints.
+1. Implement the op in `renderdoc_ops.py` (real backend) **and** `backends/synthetic.py`
+   (synthetic), or as a composite handler in `tool_registry.py` over existing ops.
+2. Register in `tool_registry.py` with profile, schema, read-only/destructive hints.
    Core profile is a context budget — new tools default to `full`.
 3. Regenerate `docs/TOOLS.md` from the registry (script in git history /
    ask the registry; do not hand-edit counts).

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1 — 2026-12-19
+
+Refactor only; no tool behaviour change.
+
+- Modules renamed for clarity: `rdops`→`renderdoc_ops`, `serialize`→`jsonable`,
+  `worker_main`→`headless_worker`, `protocol`→`mcp_protocol`,
+  `server`→`transports`, `tools`→`tool_registry`, `router`→`backend_router`,
+  `analysis`→`diagnostics`, `discovery`→`install_discovery`, and backends
+  `worker/bridge/cli/mock`→`headless/live_bridge/renderdoccmd/synthetic`
+  (classes renamed to match; backend name strings `cli`→`renderdoccmd`,
+  `mock`→`synthetic`, with `backend="mock"` kept as a legacy alias).
+- Dedupe: `public_instances()` (token stripping), `_overview_and_draws()`,
+  backend package exports.
+- Added `AGENTS.md` / `CLAUDE.md`; README badges, layout, contributing.
+
 ## 1.0.0 — 2026-12-19
 
 Initial release.

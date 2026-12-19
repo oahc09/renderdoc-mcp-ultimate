@@ -13,20 +13,20 @@ MCP client (Claude/Codex/Cursor/VS Code/…)
   ▼
 renderdoc-mcp-ultimate (Python ≥3.10, zero runtime dependencies)
   cli.py        serve / doctor / print-config / install-extension / call / demo
-  server.py     stdio NDJSON + Streamable HTTP transports
-  protocol.py   MCP 1.0 legacy handshake + MCP 2.0 stateless (2026-07-28)
-  tools.py      registry (55 tools), profiles core/full/expert, schemas
-  router.py     capture_id -> backend routing, path confinement, doctor
-  discovery.py  RenderDoc install / module / renderdoccmd discovery
-  analysis.py   derived diagnostics, diff, assertions, reports (server-side)
+  transports.py     stdio NDJSON + Streamable HTTP transports
+  mcp_protocol.py   MCP 1.0 legacy handshake + MCP 2.0 stateless (2026-07-28)
+  tool_registry.py      registry (55 tools), profiles core/full/expert, schemas
+  backend_router.py     capture_id -> backend routing, path confinement, doctor
+  install_discovery.py  RenderDoc install / module / renderdoccmd discovery
+  diagnostics.py   derived diagnostics, diff, assertions, reports (server-side)
   backends/
-    worker.py   headless: subprocess running rdops.py under RENDERDOC_PYTHON
-    bridge.py   live: qrenderdoc extension over TCP JSON-lines (+file IPC)
-    cli.py      renderdoccmd: capture/inject/convert/thumb/embed/extract
-    mock.py     synthetic capture for tests/demo (labelled synthetic)
-  rdops.py      op implementations against `renderdoc` module (py3.8-compatible,
+    headless.py   headless: subprocess running renderdoc_ops.py under RENDERDOC_PYTHON
+    live_bridge.py   live: qrenderdoc extension over TCP JSON-lines (+file IPC)
+    renderdoccmd.py  capture/inject/convert/thumb/embed/extract via renderdoccmd capture/inject/convert/thumb/embed/extract
+    synthetic.py     synthetic capture for tests/demo (labelled synthetic)
+  renderdoc_ops.py      op implementations against `renderdoc` module (py3.8-compatible,
                 shared verbatim by worker and qrenderdoc extension)
-  serialize.py  generic, bounded, human-readable object → JSON
+  jsonable.py  generic, bounded, human-readable object → JSON
 ```
 
 Key decisions:
@@ -40,10 +40,10 @@ Key decisions:
 - **Worker subprocess for headless replay.** The `renderdoc` Python module is
   ABI-locked to the Python RenderDoc was built with (bundled 3.8 in v1.46+)
   and can crash on hostile captures. A worker with configurable interpreter
-  isolates both. The qrenderdoc extension runs the same `rdops.py` in-process
+  isolates both. The qrenderdoc extension runs the same `renderdoc_ops.py` in-process
   (blocking controller), so live and headless return identical shapes.
 - **Generic serializer + live introspection.** RenderDoc's Python API is huge
-  and grows each release. Instead of hand-mapping every struct, `serialize.py`
+  and grows each release. Instead of hand-mapping every struct, `jsonable.py`
   walks public attributes with depth/item/byte caps, renders enums by name and
   ResourceIds as strings; `search_api` introspects the running module. New
   RenderDoc fields appear automatically; nothing is fabricated when absent.

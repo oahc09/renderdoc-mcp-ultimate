@@ -6,9 +6,9 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from renderdoc_mcp_ultimate.router import Router
-from renderdoc_mcp_ultimate.tools import tool_by_name, TOOLS
-from renderdoc_mcp_ultimate.rdops import OpError
+from renderdoc_mcp_ultimate.backend_router import BackendRouter
+from renderdoc_mcp_ultimate.tool_registry import tool_by_name, TOOLS
+from renderdoc_mcp_ultimate.renderdoc_ops import OpError
 
 
 def call(router, name, args=None):
@@ -17,13 +17,13 @@ def call(router, name, args=None):
 
 class MockEndToEndTest(unittest.TestCase):
     def setUp(self):
-        self.router = Router(mock=True)
+        self.router = BackendRouter(mock=True)
         self.opened = call(self.router, "open_capture", {"path": "synthetic.rdc"})
         self.cid = self.opened["capture_id"]
 
     def test_open_labels_synthetic(self):
         self.assertEqual(self.opened["evidence"], "synthetic")
-        self.assertEqual(self.opened["backend"], "mock")
+        self.assertEqual(self.opened["backend"], "synthetic")
 
     def test_overview_passes_events(self):
         overview = call(self.router, "frame_overview", {"capture_id": self.cid})
@@ -113,7 +113,7 @@ class RegistryTest(unittest.TestCase):
             self.assertIn("readOnlyHint", mcp["annotations"])
 
     def test_no_renderdoc_doctor_degrades(self):
-        router = Router()
+        router = BackendRouter()
         doctor = call(router, "doctor", {})
         self.assertIn("checks", doctor)
         # Without RenderDoc, headless open must fail with a clear code, not crash.

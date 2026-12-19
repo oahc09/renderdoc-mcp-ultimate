@@ -6,15 +6,15 @@ import shutil
 import sys
 
 from . import __version__
-from .discovery import extension_dir
-from .rdops import OpError
-from .router import Router
-from .server import serve_stdio, serve_http
-from .tools import tools_for_profile, tool_by_name
+from .install_discovery import extension_dir
+from .renderdoc_ops import OpError
+from .backend_router import BackendRouter
+from .transports import serve_stdio, serve_http
+from .tool_registry import tools_for_profile, tool_by_name
 
 
 def _router(args):
-    return Router(mock=getattr(args, "mock", False),
+    return BackendRouter(mock=getattr(args, "mock", False),
                   enable_eval=getattr(args, "enable_eval", False))
 
 
@@ -86,7 +86,7 @@ def main(argv=None):
         return 0
 
     if command == "doctor":
-        router = Router()
+        router = BackendRouter()
         print(json.dumps(router.doctor(), indent=2, default=str))
         return 0
 
@@ -169,14 +169,14 @@ def install_extension(dest=None):
         src = os.path.join(source, name)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(target, name))
-    # rdops + serialize are shared verbatim with the headless worker.
-    for name in ("rdops.py", "serialize.py"):
+    # renderdoc_ops + jsonable are shared verbatim with the headless worker.
+    for name in ("renderdoc_ops.py", "jsonable.py"):
         shutil.copy2(os.path.join(here, name), os.path.join(target, name))
     return target
 
 
 def _demo(profile):
-    router = Router(mock=True)
+    router = BackendRouter(mock=True)
     steps = [
         ("doctor", {}),
         ("open_capture", {"path": "synthetic.rdc"}),

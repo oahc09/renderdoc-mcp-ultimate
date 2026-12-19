@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "renderdoc-mcp-ultimate"
-version = "1.0.0"
+version = "1.0.1"
 description = "MCP 1.0 + 2.0 server for RenderDoc frame debugging: headless replay, live qrenderdoc bridge, diff, assertions, diagnostics. Zero runtime dependencies."
 readme = "README.md"
 requires-python = ">=3.10"

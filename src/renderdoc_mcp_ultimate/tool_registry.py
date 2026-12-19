@@ -1,0 +1,632 @@
+"""Tool registry: profiles core/full/expert, schemas, annotations, handlers."""
+import base64
+import glob
+import json
+import os
+import time
+
+from . import diagnostics
+from .backends.live_bridge import public_instances
+from .renderdoc_ops import OpError
+
+
+def _obj(properties, required=None):
+    schema = {"type": "object", "properties": properties,
+              "additionalProperties": False}
+    if required:
+        schema["required"] = required
+    return schema
+
+
+def _s(desc):
+    return {"type": "string", "description": desc}
+
+
+def _i(desc):
+    return {"type": "integer", "description": desc}
+
+
+def _b(desc):
+    return {"type": "boolean", "description": desc}
+
+
+CAP = {"capture_id": _s("Capture handle from open_capture. Optional if only one is open.")}
+EVENT = {"event_id": _i("Event id to move replay cursor to before querying.")}
+PAGE = {"limit": _i("Max items to return (default 100)."),
+        "offset": _i("Items to skip for pagination.")}
+RES = {"resource_id": _s("ResourceId string, e.g. ResourceId::123."),
+       "resource_name": _s("Resource name substring (alternative to resource_id).")}
+
+
+class Tool:
+    def __init__(self, name, description, schema, handler, profile="full",
+                 read_only=True, destructive=False):
+        self.name = name
+        self.description = description
+        self.schema = schema
+        self.handler = handler
+        self.profile = profile
+        self.read_only = read_only
+        self.destructive = destructive
+
+    def to_mcp(self):
+        return {"name": self.name, "description": self.description,
+                "inputSchema": self.schema,
+                "annotations": {"readOnlyHint": self.read_only,
+                                "destructiveHint": self.destructive,
+                                "openWorldHint": False}}
+
+
+def _op(op):
+    def handler(router, args):
+        return router.call(op, args)
+    return handler
+
+
+# -- composite handlers ----------------------------------------------------
+
+def _doctor(router, args):
+    return router.doctor()
+
+
+def _list_instances(router, args):
+    instances = public_instances()
+    return {"live_windows": instances,
+            "open_captures": sorted(router.backends),
+            "backends": ["headless", "live", "renderdoccmd"] + (["synthetic"] if router.mock else []),
+            "evidence": "measured"}
+
+
+def _list_captures(router, args):
+    directory = router.check_path(args.get("directory") or ".")
+    pattern = args.get("pattern") or "*.rdc"
+    files = []
+    for path in sorted(glob.glob(os.path.join(directory, pattern))):
+        if os.path.isfile(path):
+            files.append({"path": os.path.abspath(path),
+                          "size_bytes": os.path.getsize(path),
+                          "modified": os.path.getmtime(path)})
+    files.sort(key=lambda f: -f["modified"])
+    limit = int(args.get("limit") or 50)
+    return {"captures": files[:limit], "total": len(files), "evidence": "measured"}
+
+
+def _overview_and_draws(router, capture_id):
+    """Frame overview + draw events: the input pair diagnostics consume."""
+    overview = router.call("frame_overview", {"capture_id": capture_id})
+    events = router.call("list_events", {"capture_id": capture_id,
+                                         "kind": "draws", "limit": 1000})["events"]
+    return overview, events
+
+
+def _analyze(router, args):
+    overview, events = _overview_and_draws(router, args.get("capture_id"))
+    result = diagnostics.analyze(overview, events, args.get("checks"))
+    result["capture_id"] = overview.get("capture_id")
+    if "timings" in (args.get("checks") or []):
+        try:
+            result["top_timings"] = router.call(
+                "action_timings", {"capture_id": args.get("capture_id"),
+                                   "limit": 10})["timings"]
+        except OpError as exc:
+            result["timings_error"] = exc.to_dict()
+    return result
+
+
+def _diff(router, args):
+    mode = args.get("mode") or "summary"
+    a_id, b_id = args.get("capture_id_a"), args.get("capture_id_b")
+    if not a_id or not b_id:
+        raise OpError("bad_params", "capture_id_a and capture_id_b are required "
+                      "(open both captures first)")
+    if mode == "summary":
+        return diagnostics.diff_overviews(
+            router.call("frame_overview", {"capture_id": a_id}),
+            router.call("frame_overview", {"capture_id": b_id}))
+    if mode == "draws":
+        ea = router.call("list_events", {"capture_id": a_id, "kind": "draws",
+                                         "limit": 1000})["events"]
+        eb = router.call("list_events", {"capture_id": b_id, "kind": "draws",
+                                         "limit": 1000})["events"]
+        return diagnostics.diff_events(ea, eb)
+    if mode == "pipeline":
+        event_a = args.get("event_id_a")
+        event_b = args.get("event_id_b") or event_a
+        pa = router.call("pipeline_state", {"capture_id": a_id, "event_id": event_a})
+        pb = router.call("pipeline_state", {"capture_id": b_id, "event_id": event_b})
+        return {"a": pa, "b": pb,
+                "shaders_equal": pa.get("shaders") == pb.get("shaders"),
+                "evidence": "measured"}
+    if mode == "resources":
+        ra = router.call("list_resources", {"capture_id": a_id, "limit": 1000})["resources"]
+        rb = router.call("list_resources", {"capture_id": b_id, "limit": 1000})["resources"]
+        names_a = {r.get("name") for r in ra}
+        names_b = {r.get("name") for r in rb}
+        return {"added_names": sorted(n for n in names_b - names_a if n),
+                "removed_names": sorted(n for n in names_a - names_b if n),
+                "counts": {"a": len(ra), "b": len(rb)}, "evidence": "derived"}
+    if mode == "framebuffer":
+        stats = {}
+        for label, cid in (("a", a_id), ("b", b_id)):
+            stats[label] = router.call("texture_stats", {
+                "capture_id": cid, "resource_id": args.get("resource_id"),
+                "resource_name": args.get("resource_name"),
+                "event_id": args.get("event_id_" + label)})
+        return {"a": stats["a"], "b": stats["b"],
+                "minmax_equal": stats["a"].get("min") == stats["b"].get("min")
+                and stats["a"].get("max") == stats["b"].get("max"),
+                "evidence": "measured"}
+    raise OpError("bad_params", "mode must be summary|draws|pipeline|resources|framebuffer")
+
+
+def _assert(router, args):
+    cid = args.get("capture_id")
+    spec = args.get("assertions") or []
+    context = {"counts": {}, "pixels": {}, "debug_messages": [], "state": {}}
+    kinds = {item.get("kind") for item in spec}
+    if "count" in kinds:
+        overview = router.call("frame_overview", {"capture_id": cid})
+        context["counts"] = overview.get("counts") or {}
+    if "clean" in kinds:
+        context["debug_messages"] = router.call(
+            "debug_messages", {"capture_id": cid}).get("messages") or []
+    for item in spec:
+        if item.get("kind") == "pixel":
+            picked = router.call("pick_pixel", {
+                "capture_id": cid, "resource_id": item.get("resource_id"),
+                "resource_name": item.get("resource_name"),
+                "x": item["x"], "y": item["y"], "event_id": item.get("event_id")})
+            value = picked.get("value") or {}
+            for key in ("floatValue", "uintValue", "intValue"):
+                if value.get(key):
+                    context["pixels"][item.get("id")] = list(value[key])
+                    break
+        if item.get("kind") == "state":
+            state = router.call("pipeline_state", {
+                "capture_id": cid, "event_id": item.get("event_id")})
+            node = state
+            for part in str(item.get("path") or "").split("."):
+                node = node.get(part) if isinstance(node, dict) else None
+            context["state"][item.get("path")] = node
+    return diagnostics.run_assertions(spec, context)
+
+
+def _export(router, args):
+    mode = args.get("mode") or "texture"
+    cid = args.get("capture_id")
+    output = router.check_path(args["output_path"], write=True)
+    if mode in ("texture", "render_target"):
+        params = {k: args.get(k) for k in
+                  ("capture_id", "event_id", "resource_id", "resource_name",
+                   "mip", "slice", "sample", "format") if args.get(k) is not None}
+        params["save_path"] = output
+        return router.call("read_texture", params)
+    if mode == "buffer":
+        result = router.call("read_buffer", {
+            "capture_id": cid, "event_id": args.get("event_id"),
+            "resource_id": args.get("resource_id"),
+            "resource_name": args.get("resource_name"),
+            "offset": args.get("offset") or 0, "length": args.get("length") or 0,
+            "max_bytes": 64 * 1024 * 1024})
+        data = base64.b64decode((result.get("data") or {}).get("base64") or "")
+        _write_bytes(output, data)
+        return {"saved": output, "size_bytes": len(data), "evidence": "measured"}
+    if mode == "mesh":
+        result = router.call("post_vs", {
+            "capture_id": cid, "event_id": args.get("event_id"),
+            "stage": args.get("stage") or "VSOut", "include_data": True,
+            "instance": args.get("instance") or 0, "view": args.get("view") or 0})
+        _write_text(output, json.dumps(result, indent=2))
+        return {"saved": output, "format": result.get("format"),
+                "note": "Post-VS mesh format + raw vertex/index data (base64) as JSON.",
+                "evidence": "measured"}
+    if mode in ("snapshot", "bundle", "unity"):
+        overview = router.call("frame_overview", {"capture_id": cid})
+        bundle = {"overview": overview,
+                  "passes": router.call("list_passes", {"capture_id": cid}),
+                  "exported_at": time.time(), "mode": mode}
+        if mode in ("bundle", "unity"):
+            bundle["resources"] = router.call(
+                "list_resources", {"capture_id": cid, "limit": 1000})
+            bundle["shaders"] = router.call("list_shaders", {"capture_id": cid})
+            if args.get("event_id"):
+                bundle["pipeline"] = router.call("pipeline_state", {
+                    "capture_id": cid, "event_id": args["event_id"]})
+                bundle["shader_pixel"] = router.call("get_shader", {
+                    "capture_id": cid, "event_id": args["event_id"], "stage": "Pixel"})
+        if mode == "unity":
+            bundle["unity_import"] = {
+                "note": "Import-ready manifest: export textures/meshes with "
+                        "mode=texture/mesh, then map names to Unity assets. "
+                        "No fake .unitypackage is produced.",
+                "textures": [r for r in bundle["resources"]["resources"]
+                             if "Texture" in str(r.get("type"))][:200]}
+        _write_text(output, json.dumps(bundle, indent=2, default=str))
+        return {"saved": output, "mode": mode, "evidence": "measured"}
+    raise OpError("bad_params", "mode must be texture|render_target|buffer|mesh|snapshot|bundle|unity")
+
+
+def _write_bytes(path, data):
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def _write_text(path, text):
+    _write_bytes(path, text.encode("utf-8"))
+
+
+def _report(router, args):
+    overview, events = _overview_and_draws(router, args.get("capture_id"))
+    result = diagnostics.analyze(overview, events, args.get("checks"))
+    fmt = args.get("format") or "markdown"
+    text = diagnostics.render_report(overview, result, fmt)
+    if args.get("output_path"):
+        output = router.check_path(args["output_path"], write=True)
+        _write_text(output, text)
+        return {"saved": output, "format": fmt, "evidence": "derived"}
+    return {"report": text, "format": fmt, "evidence": "derived"}
+
+
+def _batch(router, args):
+    directory = router.check_path(args.get("directory") or ".")
+    captures = _list_captures(router, {"directory": directory,
+                                       "limit": int(args.get("limit") or 20)})["captures"]
+    results = []
+    for cap in captures:
+        try:
+            opened = router.call("open_capture", {"path": cap["path"]})
+            cid = opened["capture_id"]
+            try:
+                overview, events = _overview_and_draws(router, cid)
+                results.append({"path": cap["path"], "counts": overview.get("counts"),
+                                "analysis": diagnostics.analyze(overview, events)})
+            finally:
+                router.call("close_capture", {"capture_id": cid})
+        except OpError as exc:
+            results.append({"path": cap["path"], "error": exc.to_dict()})
+    return {"results": results, "total": len(results), "evidence": "derived"}
+
+
+def _capture_frame(router, args):
+    mode = args.get("mode") or "launch"
+    if mode == "launch":
+        return router.cli.capture(args)
+    if mode == "inject":
+        return router.cli.inject(args)
+    if mode == "wait":
+        directory = router.check_path(args.get("directory") or ".")
+        deadline = time.time() + float(args.get("timeout") or 60)
+        seen = {c["path"] for c in _list_captures(
+            router, {"directory": directory, "limit": 1000})["captures"]}
+        while time.time() < deadline:
+            time.sleep(0.5)
+            now = _list_captures(router, {"directory": directory,
+                                          "limit": 1000})["captures"]
+            fresh = [c for c in now if c["path"] not in seen]
+            if fresh:
+                return {"capture": fresh[0], "evidence": "measured"}
+        raise OpError("timeout", "No new .rdc appeared in %s" % directory)
+    raise OpError("bad_params", "mode must be launch|inject|wait")
+
+
+def _thumbnail(router, args):
+    output = router.check_path(args["output_path"], write=True)
+    return router.cli.thumb({"path": router.check_path(args["path"]),
+                             "output_path": output, "format": args.get("format")})
+
+
+def _convert(router, args):
+    params = dict(args)
+    params["path"] = router.check_path(params["path"])
+    params["output_path"] = router.check_path(params["output_path"], write=True)
+    try:
+        return router.call("convert", params)
+    except OpError:
+        return router.cli.convert(params)
+
+
+def _sections(router, args):
+    params = dict(args)
+    if params.get("path"):
+        params["path"] = router.check_path(params["path"])
+    if params.get("output_path"):
+        params["output_path"] = router.check_path(params["output_path"], write=True)
+    return router.call("sections", params)
+
+
+def _live_ui(router, args):
+    backend = router.bridge(args.get("window_id"))
+    return backend.call("live_ui", args)
+
+
+TOOLS = [
+    Tool("doctor", "Diagnose the environment: RenderDoc install, Python module, "
+         "renderdoccmd, live bridge windows, open captures. Start here when "
+         "anything fails.", _obj({}), _doctor, "core"),
+    Tool("list_instances", "List live qrenderdoc bridge windows and open capture handles.",
+         _obj({}), _list_instances, "core"),
+    Tool("open_capture", "Open a .rdc headless (path) or attach to the capture open "
+         "in qrenderdoc (no path / backend=live). Returns a capture_id handle used "
+         "by every other tool. Multiple captures can be open for diff.",
+         _obj({"path": _s("Path to .rdc file. Omit to attach live."),
+               "backend": {"type": "string", "enum": ["auto", "headless", "live", "synthetic"]},
+               "window_id": _i("Live window id when several qrenderdoc windows are open."),
+               "capture_id": _s("Optional explicit handle name."),
+               "api_validation": _b("Replay with API validation (debug messages)."),
+               "optimisation": _s("Replay optimisation: NoOptimisation|Conservative|Balanced|Fastest."),
+               "fake_markers": _b("Add fake marker regions from output bindings (immediately after load).")}),
+         _op("open_capture"), "core", read_only=False),
+    Tool("close_capture", "Close a capture handle and free its replay.",
+         _obj(dict(CAP)), _op("close_capture"), "core", read_only=False),
+    Tool("list_captures", "List .rdc files in a directory, newest first.",
+         _obj({"directory": _s("Directory to scan (default cwd)."),
+               "pattern": _s("Glob pattern (default *.rdc)."), **PAGE}),
+         _list_captures, "core"),
+    Tool("capture_info", "Cheap capture metadata without replay: driver, sections, "
+         "dependencies, machine info. Accepts path or capture_id.",
+         _obj({"path": _s("Path to .rdc (no replay started)."), **CAP}),
+         _op("capture_info"), "core"),
+    Tool("capture_status", "Summary of an open capture: API, frame, counts, fatal error.",
+         _obj(dict(CAP)), _op("capture_status"), "core"),
+    Tool("list_events", "List frame events/actions with marker paths. kind=draws|markers|all, "
+         "filter by marker substring and event range. Paginated, summary-first.",
+         _obj({**CAP, **PAGE, "kind": {"type": "string", "enum": ["all", "draws", "markers"]},
+               "marker": _s("Marker/pass name substring."),
+               "min_event": _i("Minimum event id."), "max_event": _i("Maximum event id.")}),
+         _op("list_events"), "core"),
+    Tool("get_event", "One event in detail, including the structured API call chunk.",
+         _obj({**CAP, "event_id": _i("Event id.")}, ["event_id"]),
+         _op("get_event")),
+    Tool("find_events", "Find events by name/marker text, or reverse-lookup every event "
+         "that uses a resource/shader/texture (resource_id or resource_name).",
+         _obj({**CAP, **PAGE, **RES, "query": _s("Name/marker substring.")}),
+         _op("find_events"), "core"),
+    Tool("set_event", "Move the replay cursor to an event (state after that event).",
+         _obj({**CAP, "event_id": _i("Event id."), "force": _b("Force re-replay.")},
+              ["event_id"]), _op("set_event"), "core", read_only=False),
+    Tool("frame_overview", "One-call frame summary: API, counts, passes, top draws, "
+         "texture/buffer memory and largest textures.",
+         _obj(dict(CAP)), _op("frame_overview"), "core"),
+    Tool("list_passes", "Render passes derived from marker regions with draw/triangle counts.",
+         _obj(dict(CAP)), _op("list_passes"), "core"),
+    Tool("get_pass", "One pass with output targets at its first/last event.",
+         _obj({**CAP, "name": _s("Pass/marker name substring.")}), _op("get_pass")),
+    Tool("pipeline_state", "Pipeline state at an event: common PipeState getters, bound "
+         "shaders per stage; detail=full adds API-specific state (Vulkan/D3D11/D3D12/GL).",
+         _obj({**CAP, **EVENT,
+               "detail": {"type": "string", "enum": ["summary", "full"]}}),
+         _op("pipeline_state"), "core"),
+    Tool("get_bindings", "Shader bindings per stage (constant blocks, SRV/UAV, samplers) "
+         "plus descriptor accesses at the event (bindless).",
+         _obj({**CAP, **EVENT, "stage": _s("Shader stage, e.g. Pixel, Compute, Mesh.")}),
+         _op("bindings"), "core"),
+    Tool("descriptors", "Descriptor stores/access/contents/samplers/locations "
+         "(D3D12 heaps, Vulkan descriptor sets, bindless).",
+         _obj({**CAP, **EVENT, **RES,
+               "mode": {"type": "string",
+                        "enum": ["stores", "access", "contents", "samplers", "locations"]},
+               "ranges": {"type": "array", "items": {"type": "object"},
+                          "description": "Descriptor ranges [{offset,count}]."}}),
+         _op("descriptors")),
+    Tool("vertex_inputs", "Vertex buffers, index buffer, vertex input layout and topology at an event.",
+         _obj({**CAP, **EVENT}), _op("vertex_inputs")),
+    Tool("list_shaders", "All shader resources in the capture.",
+         _obj({**CAP, **PAGE}), _op("list_shaders"), "core"),
+    Tool("get_shader", "Shader reflection + source files for the shader bound at a stage "
+         "(or resource_id). Includes entry points.",
+         _obj({**CAP, **EVENT, **RES, "stage": _s("Stage (default Pixel)."),
+               "entry_point": _s("Entry point name.")}),
+         _op("get_shader"), "core"),
+    Tool("disassemble_shader", "Disassembly for a bound shader; list available targets "
+         "(native, SPIR-V, DXIL, ISA where supported).",
+         _obj({**CAP, **EVENT, **RES, "stage": _s("Stage (default Pixel)."),
+               "target": _s("Disassembly target name (empty = default)."),
+               "max_chars": _i("Cap returned characters.")}),
+         _op("disassemble")),
+    Tool("search_shaders", "Search shader source across the capture for a substring; "
+         "returns file/line hits.",
+         _obj({**CAP, "query": _s("Substring to find."), **PAGE,
+               "max_shaders": _i("Cap shaders scanned.")}, ["query"]),
+         _op("search_shaders")),
+    Tool("cbuffer_contents", "Constant blocks of a bound shader; pass slot to read "
+         "variable values at the event.",
+         _obj({**CAP, **EVENT, "stage": _s("Stage (default Pixel)."),
+               "slot": _i("Constant block slot index."),
+               "offset": _i("Byte offset override."), "length": _i("Byte length override.")}),
+         _op("cbuffer"), "core"),
+    Tool("list_resources", "Resources/textures/buffers in the capture, filterable by kind and name.",
+         _obj({**CAP, **PAGE, "kind": _s("all|textures|buffers|shader|..."),
+               "query": _s("Name substring.")}),
+         _op("list_resources"), "core"),
+    Tool("resource_info", "Description plus texture/buffer details for one resource.",
+         _obj({**CAP, **RES}), _op("resource_info"), "core"),
+    Tool("resource_usage", "Every event that uses a resource, with usage kind.",
+         _obj({**CAP, **RES, **PAGE}), _op("resource_usage"), "core"),
+    Tool("texture_stats", "Texture min/max values and optional histogram at an event.",
+         _obj({**CAP, **EVENT, **RES, "mip": _i("Mip level."), "slice": _i("Array slice."),
+               "sample": _i("MSAA sample."), "type_cast": _s("CompType cast, e.g. Float."),
+               "histogram": _b("Also return a histogram.")}),
+         _op("texture_stats")),
+    Tool("pick_pixel", "Read one pixel value from a texture at an event (top-left origin).",
+         _obj({**CAP, **EVENT, **RES, "x": _i("X coordinate."), "y": _i("Y coordinate."),
+               "mip": _i("Mip."), "slice": _i("Slice."), "sample": _i("Sample.")},
+              ["x", "y"]), _op("pick_pixel"), "core"),
+    Tool("sample_texture_region", "Read a small pixel region (max 64x64) from a texture.",
+         _obj({**CAP, **EVENT, **RES, "x": _i("Left."), "y": _i("Top."),
+               "width": _i("Width (<=64)."), "height": _i("Height (<=64)."),
+               "mip": _i("Mip."), "slice": _i("Slice.")}),
+         _op("sample_region")),
+    Tool("read_buffer", "Read buffer bytes (base64, capped) at an event.",
+         _obj({**CAP, **EVENT, **RES, "offset": _i("Byte offset."),
+               "length": _i("Byte length (0 = rest)."),
+               "max_bytes": _i("Cap returned bytes.")}),
+         _op("read_buffer")),
+    Tool("read_texture", "Read raw texture subresource bytes (capped), or save_path to "
+         "write PNG/DDS/EXR/JPG via SaveTexture.",
+         _obj({**CAP, **EVENT, **RES, "mip": _i("Mip."), "slice": _i("Slice."),
+               "sample": _i("Sample."), "max_bytes": _i("Cap returned bytes."),
+               "save_path": _s("Write image file instead of returning bytes."),
+               "format": _s("png|dds|exr|jpg|hdr|bmp|tga.")}),
+         _op("read_texture")),
+    Tool("post_vs_data", "Post-transform mesh data (VSOut/GSOut/MeshOut...): format, "
+         "optionally raw vertex/index bytes.",
+         _obj({**CAP, **EVENT, "stage": _s("MeshDataStage, e.g. VSOut, MeshOut."),
+               "instance": _i("Instance index."), "view": _i("Multiview view."),
+               "include_data": _b("Include raw buffer bytes (capped).")}),
+         _op("post_vs")),
+    Tool("mesh_info", "Mesh summary at an event: post-VS format + vertex inputs.",
+         _obj({**CAP, **EVENT, "stage": _s("MeshDataStage (default VSOut).")}),
+         _op("post_vs")),
+    Tool("pixel_history", "History of modifications to one pixel: which events wrote it, "
+         "pre/post values, pass/fail reasons.",
+         _obj({**CAP, **EVENT, **RES, "x": _i("X."), "y": _i("Y."), **PAGE},
+              ["x", "y"]), _op("pixel_history"), "core"),
+    Tool("debug_shader", "Shader debugging trace: kind=pixel|vertex|thread|mesh_thread. "
+         "Returns capped execution states (ContinueDebug paging).",
+         _obj({**CAP, **EVENT,
+               "kind": {"type": "string",
+                        "enum": ["pixel", "vertex", "thread", "mesh_thread"]},
+               "x": _i("Pixel X."), "y": _i("Pixel Y."),
+               "vertex_id": _i("Vertex id."), "instance_id": _i("Instance id."),
+               "index": _i("Index-buffer index."),
+               "group": {"type": "array", "items": {"type": "integer"}},
+               "thread": {"type": "array", "items": {"type": "integer"}},
+               "max_steps": _i("Cap debug states returned (default 200).")}),
+         _op("debug_shader"), "core"),
+    Tool("debug_messages", "Drain replay/API-validation debug messages at an event.",
+         _obj({**CAP, **EVENT}), _op("debug_messages")),
+    Tool("structured_query", "Structured data chunks: list/search by name (API calls, "
+         "annotations), or fetch one chunk's parameters by index.",
+         _obj({**CAP, **PAGE, "query": _s("Chunk name substring."),
+               "index": _i("Chunk index to fetch in detail.")}),
+         _op("structured_query")),
+    Tool("counters", "GPU counters: mode=list (available + descriptions) or fetch values.",
+         _obj({**CAP, **PAGE, "mode": {"type": "string", "enum": ["list", "fetch"]},
+               "counters": {"type": "array", "items": {"type": "string"},
+                            "description": "Counter names to fetch (default all)."}}),
+         _op("counters"), "core"),
+    Tool("action_timings", "Per-event GPU duration (EventGPUDuration), slowest first.",
+         _obj({**CAP, **PAGE}), _op("action_timings")),
+    Tool("analyze", "Derived diagnostics with evidence labels: performance, draws, "
+         "vram, mobile, state_changes, timings. Heuristics say so.",
+         _obj({**CAP, "checks": {"type": "array", "items": {"type": "string"}}}),
+         _analyze, "core"),
+    Tool("export", "Export texture/render_target image, buffer bytes, post-VS mesh JSON, "
+         "snapshot/bundle JSON, or Unity import manifest to output_path.",
+         _obj({**CAP, **EVENT, **RES,
+               "mode": {"type": "string",
+                        "enum": ["texture", "render_target", "buffer", "mesh",
+                                 "snapshot", "bundle", "unity"]},
+               "output_path": _s("Destination file path."),
+               "format": _s("Image format for texture mode."),
+               "mip": _i("Mip."), "slice": _i("Slice."), "stage": _s("Mesh stage.")},
+              ["output_path"]), _export, "core", read_only=False),
+    Tool("shader_edit", "Hot shader editing: mode=encodings|build|replace|restore|"
+         "restore_all. Replace swaps the bound shader for subsequent replay.",
+         _obj({**CAP, **EVENT, **RES,
+               "mode": {"type": "string",
+                        "enum": ["encodings", "build", "replace", "restore", "restore_all"]},
+               "stage": _s("Stage."), "encoding": _s("HLSL|GLSL|SPIRV|DXBC|DXIL..."),
+               "entry_point": _s("Entry point (default main)."),
+               "source": _s("Shader source text."),
+               "source_base64": _s("Shader source/binary as base64.")}),
+         _op("shader_edit"), "full", read_only=False, destructive=True),
+    Tool("diff_captures", "Compare two open captures: mode=summary|draws|pipeline|"
+         "resources|framebuffer. Passes aligned by marker, draws by marker+name.",
+         _obj({"capture_id_a": _s("First capture handle."),
+               "capture_id_b": _s("Second capture handle."),
+               "mode": {"type": "string",
+                        "enum": ["summary", "draws", "pipeline", "resources", "framebuffer"]},
+               "event_id_a": _i("Event in A (pipeline/framebuffer)."),
+               "event_id_b": _i("Event in B."),
+               **RES}, ["capture_id_a", "capture_id_b"]),
+         _diff, "core"),
+    Tool("assert_check", "CI assertions against a capture: count, pixel, state, clean "
+         "(no error debug messages). Returns pass/fail with evidence.",
+         _obj({**CAP, "assertions": {"type": "array", "items": {"type": "object"},
+                                     "description": "Assertion specs, see docs/TOOLS.md."}},
+              ["assertions"]), _assert, "core"),
+    Tool("capture_frame", "Launch an app hooked for capture, inject into a PID, or wait "
+         "for a new .rdc to appear (renderdoccmd).",
+         _obj({"mode": {"type": "string", "enum": ["launch", "inject", "wait"]},
+               "executable": _s("App to launch (launch mode)."),
+               "args": {"type": "array", "items": {"type": "string"}},
+               "working_dir": _s("Working directory."),
+               "capture_file": _s("Capture file template path."),
+               "pid": _i("Process id (inject mode)."),
+               "directory": _s("Directory to watch (wait mode)."),
+               "timeout": _i("Timeout seconds.")}),
+         _capture_frame, "full", read_only=False, destructive=True),
+    Tool("list_targets", "Remote device protocols and devices (Android etc.) for "
+         "remote capture/replay.",
+         _obj({}), _op("targets")),
+    Tool("convert_capture", "Convert a capture between formats (rdc/zip/xml...) via "
+         "CaptureFile.Convert or renderdoccmd.",
+         _obj({"path": _s("Input capture."), "output_path": _s("Output file."),
+               "format": _s("Output format (default rdc).")},
+              ["path", "output_path"]), _convert, "full", read_only=False),
+    Tool("capture_sections", "Capture file sections and shader-debug dependencies: "
+         "mode=list|extract|dependencies|embed_dependencies|remove_dependencies.",
+         _obj({**CAP, "path": _s("Capture path (alternative to capture_id)."),
+               "mode": {"type": "string",
+                        "enum": ["list", "extract", "dependencies",
+                                 "embed_dependencies", "remove_dependencies"]},
+               "name": _s("Section name."), "index": _i("Section index."),
+               "output_path": _s("Extract destination."),
+               "max_bytes": _i("Cap returned bytes.")}),
+         _sections, "full", read_only=False, destructive=True),
+    Tool("thumbnail", "Extract the embedded capture thumbnail to an image file.",
+         _obj({"path": _s("Capture path."), "output_path": _s("Image destination."),
+               "format": _s("png|jpg|bmp.")}, ["path", "output_path"]),
+         _thumbnail, "full", read_only=False),
+    Tool("generate_report", "Markdown/HTML frame report (overview + findings); "
+         "optionally written to output_path.",
+         _obj({**CAP, "format": {"type": "string", "enum": ["markdown", "html"]},
+               "output_path": _s("Write report here instead of returning it."),
+               "checks": {"type": "array", "items": {"type": "string"}}}),
+         _report),
+    Tool("batch_analyze", "Open and analyze every .rdc in a directory; per-capture "
+         "counts and findings. Failures are reported, not hidden.",
+         _obj({"directory": _s("Directory of captures."), "limit": _i("Max captures.")}),
+         _batch),
+    Tool("live_ui", "Live qrenderdoc UI control: status, goto_event, view_texture. "
+         "Requires the bridge extension.",
+         _obj({"action": {"type": "string",
+                          "enum": ["status", "goto_event", "view_texture"]},
+               "event_id": _i("Event to jump to."), **RES,
+               "window_id": _i("Live window id.")}),
+         _live_ui, "full", read_only=False),
+    Tool("replay_control", "Replay housekeeping: status (fatal error), clear_cache, "
+         "reload_debug_info, file_changed.",
+         _obj({**CAP, "action": {"type": "string",
+                                 "enum": ["status", "clear_cache",
+                                          "reload_debug_info", "file_changed"]}}),
+         _op("replay_control")),
+    Tool("search_api", "Search the running renderdoc module + ReplayController methods "
+         "by name; always matches the installed RenderDoc version.",
+         _obj({"query": _s("Substring, e.g. Descriptor, Debug, Counter."),
+               "limit": _i("Max hits per list.")}),
+         _op("search_api"), "expert"),
+    Tool("eval_python", "EXPERT, gated: execute Python in the replay process with "
+         "rd/controller/session in scope. Disabled unless server started with "
+         "--enable-eval. Prefer structured tools.",
+         _obj({**CAP, "code": _s("Python expression or statements; set result=...")},
+              ["code"]), _op("eval"), "expert", read_only=False, destructive=True),
+]
+
+PROFILES = {"core": {"core"}, "full": {"core", "full"},
+            "expert": {"core", "full", "expert"}}
+
+
+def tools_for_profile(profile):
+    allowed = PROFILES.get(profile, PROFILES["full"])
+    return [t for t in TOOLS if t.profile in allowed]
+
+
+def tool_by_name(name):
+    for tool in TOOLS:
+        if tool.name == name:
+            return tool
+    return None

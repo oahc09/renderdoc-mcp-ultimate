@@ -1,6 +1,6 @@
 # Tool catalog
 
-Generated from the registry in `src/renderdoc_mcp_ultimate/tools.py` —
+Generated from the registry in `src/renderdoc_mcp_ultimate/tool_registry.py` —
 the registry is the source of truth; this file is a readable snapshot.
 
 Profiles: **core** 28 tools (default) · **full** 53 · **expert** 55 (adds gated eval + API search).

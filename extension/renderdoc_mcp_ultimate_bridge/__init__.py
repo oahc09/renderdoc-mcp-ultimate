@@ -2,9 +2,9 @@
 """qrenderdoc extension: live bridge for renderdoc-mcp-ultimate.
 
 Runs inside RenderDoc's embedded Python (3.8 in v1.46+). Publishes an
-instance file with a random token, serves rdops over loopback TCP
+instance file with a random token, serves renderdoc_ops over loopback TCP
 JSON-lines, and falls back to file IPC when sockets are unavailable.
-rdops.py and serialize.py are copied next to this file by the installer.
+renderdoc_ops.py and jsonable.py are copied next to this file by the installer.
 """
 import json
 import os
@@ -16,7 +16,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import rdops  # noqa: E402
+import renderdoc_ops  # noqa: E402
 
 _ctx = None
 _state = None
@@ -55,9 +55,9 @@ def _dispatch(request):
             result = _live_ui(params)
         else:
             _ensure_session()
-            result = rdops.dispatch(_state, op, params)
+            result = renderdoc_ops.dispatch(_state, op, params)
         return {"id": request.get("id"), "ok": True, "result": result}
-    except rdops.OpError as exc:
+    except renderdoc_ops.OpError as exc:
         return {"id": request.get("id"), "ok": False, "error": exc.to_dict()}
     except Exception as exc:
         traceback.print_exc()
@@ -66,23 +66,23 @@ def _dispatch(request):
 
 
 def _ensure_session():
-    """Bind rdops state to the UI's blocking replay controller."""
+    """Bind renderdoc_ops state to the UI's blocking replay controller."""
     if "live" in _state.sessions:
         return
     controller = _ctx.GetBlockingController()
     if controller is None:
-        raise rdops.OpError("no_capture",
+        raise renderdoc_ops.OpError("no_capture",
                             "No capture is loaded in qrenderdoc yet.",
                             "Open a .rdc in RenderDoc, then retry.")
-    session = rdops.Session("live", _capture_name(), None, controller)
+    session = renderdoc_ops.Session("live", _capture_name(), None, controller)
     _state.sessions["live"] = session
 
 
 def _live_status():
     try:
         _ensure_session()
-        summary = rdops._capture_summary(_state, _state.sessions["live"])
-    except rdops.OpError:
+        summary = renderdoc_ops._capture_summary(_state, _state.sessions["live"])
+    except renderdoc_ops.OpError:
         summary = {"capture_id": "live", "path": _capture_name(),
                    "open": False}
     summary["live"] = True
@@ -101,17 +101,17 @@ def _live_ui(params):
         # Best-effort: texture viewer APIs vary by version; report honestly.
         try:
             import renderdoc as rd
-            rid = rdops._resource_id(rd, params["resource_id"])
+            rid = renderdoc_ops._resource_id(rd, params["resource_id"])
             viewer = _ctx.GetTextureViewer()
             if viewer is not None and hasattr(viewer, "ViewTexture"):
                 viewer.ViewTexture(rid, 0, 0)
                 return {"viewing": str(rid)}
         except Exception as exc:
-            raise rdops.OpError("unsupported_frontend",
+            raise renderdoc_ops.OpError("unsupported_frontend",
                                 "Texture viewer navigation unavailable: %s" % exc)
-        raise rdops.OpError("unsupported_frontend",
+        raise renderdoc_ops.OpError("unsupported_frontend",
                             "This qrenderdoc build exposes no ViewTexture API")
-    raise rdops.OpError("bad_params", "action must be status|goto_event|view_texture")
+    raise renderdoc_ops.OpError("bad_params", "action must be status|goto_event|view_texture")
 
 
 def _serve_tcp(port_holder):
@@ -192,7 +192,7 @@ def register(version, ctx):
         import renderdoc as rd
     except Exception:
         rd = None
-    _state = rdops.State(rd=rd, live_context=ctx)
+    _state = renderdoc_ops.State(rd=rd, live_context=ctx)
     _dispatch.token = secrets.token_hex(16)
     registry = _registry_dir()
     if not os.path.isdir(registry):
