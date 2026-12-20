@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.0 — 2026-12-20
+
+Three mechanisms distilled from Straw1997/renderdocBread (BreadUltra, a
+RenderDoc fork with embedded AI; mechanism only, original code):
+
+- `frame_graph` (core): passes as nodes, resources as producer->consumer
+  edges derived from usage events, plus a Mermaid flowchart.
+- `cbuffer_edit` (full): live constant-buffer parameter edits.
+  `mode=preview` computes exact patched bytes + diff anywhere;
+  `mode=apply` uses a fork buffer-override API when present
+  (SetBufferOverride*/CreateBuffer) and otherwise fails honestly -
+  upstream RenderDoc's Python API has no buffer override.
+- `visualize_shader` (full) + `visualize_variable` prompt: rewrite the
+  bound shader's final colour output to show an intermediate expression;
+  `apply=true` hot-replaces via shader_edit, restore as usual.
+
+Tool counts: core 29 / full 56 / expert 58. Tests: 42.
+
 ## 1.0.1 — 2026-12-19
 
 Refactor plus RenderDoc v1.47 live-bridge compatibility fixes.

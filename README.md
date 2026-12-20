@@ -31,8 +31,8 @@ evidence-labelled heuristics, and support for the latest RenderDoc (v1.47).
   isolated worker subprocess, a live qrenderdoc bridge extension that reuses
   the capture you already have open (multi-window), and `renderdoccmd` for
   capture/inject/convert/thumbnail.
-- **55 tools, profiled.** `core` (28, default) keeps context small, `full`
-  (53) adds descriptors/shader-edit/sections/reports, `expert` (55) adds
+- **58 tools, profiled.** `core` (29, default) keeps context small, `full`
+  (56) adds descriptors/shader-edit/sections/reports, `expert` (58) adds
   live API search and a gated `eval_python` (off unless `--enable-eval`).
 - **Summary-first, paginated, capped.** Overviews and pass lists before
   detail; every list takes `limit`/`offset`; bytes/text are capped with

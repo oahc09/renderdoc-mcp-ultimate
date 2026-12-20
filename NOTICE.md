@@ -15,6 +15,7 @@ projects (audited 2026-12-19; see `docs/AUDIT.md` for the full comparison):
 | KallkaGo/RenderDocMCPFusion | MIT | explicit capture handles, provenance/capability manifest, print-config onboarding |
 | EdenLabs/agentic-renderdoc | MIT | live API introspection, texture-as-image, radical simplicity (eval gated here) |
 | SleepEaaarly/RenderDocMCP | MIT | all-API buffer retrieval, remote-device replay direction |
+| Straw1997/renderdocBread | MIT (RenderDoc fork) | frame flow graph, CBuffer live edit, shader intermediate visualization (v1.1.0) |
 
 RenderDoc itself (https://github.com/baldurk/renderdoc) is MIT-licensed,
 © Baldur Karlsson and contributors. This project does not bundle RenderDoc

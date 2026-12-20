@@ -341,6 +341,166 @@ def _live_ui(router, args):
     return backend.call("live_ui", args)
 
 
+# -- frame graph + shader visualization (mechanisms from renderdocBread) ---
+
+_WRITE_USAGES = ("colortarget", "colourtarget", "depthstenciltarget", "uav",
+                 "copydest", "resolvedest", "clear", "discard")
+_READ_USAGES = ("resource", "vertexbuffer", "indexbuffer", "constantbuffer",
+                "indirect", "copysource", "resolvesource", "streamout")
+
+
+def _usage_kind(usage):
+    text = str(usage).lower().replace("_", "").replace(" ", "")
+    if any(w in text for w in _WRITE_USAGES):
+        return "write"
+    if any(r in text for r in _READ_USAGES):
+        return "read"
+    return "other"
+
+
+def _frame_graph(router, args):
+    """Pass nodes + resource producer/consumer edges (derived)."""
+    cid = args.get("capture_id")
+    passes = router.call("list_passes", {"capture_id": cid})["passes"]
+    kind = (args.get("kind") or "textures").lower()
+    limit = min(int(args.get("limit") or 64), 256)
+    resources = router.call("list_resources", {
+        "capture_id": cid, "kind": kind, "limit": limit})["resources"]
+
+    def pass_of(event_id):
+        for p in passes:
+            if p["first_event"] <= event_id <= p["last_event"]:
+                return p["name"]
+        return None
+
+    edges = {}
+    unresolved = []
+    for res in resources:
+        rid = res.get("resource_id") or res.get("resourceId")
+        if not rid:
+            continue
+        try:
+            usage = router.call("resource_usage", {
+                "capture_id": cid, "resource_id": rid, "limit": 1000})["usage"]
+        except OpError as exc:
+            unresolved.append({"resource_id": rid, "error": exc.code})
+            continue
+        writers = sorted({pass_of(u["event_id"]) for u in usage
+                          if _usage_kind(u.get("usage")) == "write"} - {None})
+        readers = sorted({pass_of(u["event_id"]) for u in usage
+                          if _usage_kind(u.get("usage")) == "read"} - {None})
+        for writer in writers:
+            for reader in readers:
+                if writer == reader:
+                    continue
+                key = (writer, reader, rid)
+                edges[key] = {"from_pass": writer, "to_pass": reader,
+                              "resource_id": rid,
+                              "resource_name": res.get("name")}
+    edge_list = [edges[k] for k in sorted(edges)]
+    lines = ["flowchart LR"]
+    for p in passes:
+        lines.append('    %s["%s<br/>%d draws"]'
+                     % (_mermaid_id(p["name"]), p["name"], p.get("draws", 0)))
+    for e in edge_list:
+        label = e["resource_name"] or e["resource_id"]
+        lines.append('    %s -->|"%s"| %s' % (
+            _mermaid_id(e["from_pass"]), label, _mermaid_id(e["to_pass"])))
+    return {"passes": passes, "edges": edge_list,
+            "mermaid": "\n".join(lines),
+            "resources_checked": len(resources),
+            "unresolved": unresolved,
+            "evidence": "derived",
+            "note": "Edges derived from resource usage events mapped to "
+                    "marker-derived passes; resources written and read in "
+                    "the same pass produce no edge."}
+
+
+def _mermaid_id(name):
+    cleaned = "".join(ch if ch.isalnum() else "_" for ch in str(name))
+    return cleaned or "pass"
+
+
+_INJECT_PATTERNS = (
+    # GLSL: outColor = ...;  /  gl_FragColor = ...;
+    (r"(\b\w*(?:[Cc]olor|[Cc]olour)\w*\s*=\s*)([^;]+)(;)", "assign"),
+    (r"(\bgl_FragColor\s*=\s*)([^;]+)(;)", "assign"),
+    # HLSL/GLSL: return float4(...); / return vec4(...);
+    (r"(\breturn\s+)(?:float4|vec4)\s*\([^;]*\)(\s*;)", "return"),
+)
+
+
+def _inject_visualization(source, expression):
+    """Rewrite the final colour output to show `expression` instead.
+
+    Returns (new_source, pattern_name) or (None, None) when no known output
+    pattern matches; the caller then returns guidance instead of guessing.
+    """
+    import re
+    for pattern, kind in _INJECT_PATTERNS:
+        matches = list(re.finditer(pattern, source))
+        if not matches:
+            continue
+        m = matches[-1]
+        if kind == "assign":
+            replacement = "%svec4(vec3(%s), 1.0)%s" % (m.group(1), expression, m.group(3))
+            if "gl_FragColor" in m.group(1):
+                replacement = "%svec4(vec3(%s), 1.0)%s" % (m.group(1), expression, m.group(3))
+        else:
+            ctor = "float4" if "float4" in m.group(0) else "vec4"
+            vec = "float3" if ctor == "float4" else "vec3"
+            replacement = "%s%s(%s(%s), 1.0)%s" % (
+                m.group(1), ctor, vec, expression, m.group(2))
+        return source[:m.start()] + replacement + source[m.end():], kind
+    return None, None
+
+
+def _visualize_shader(router, args):
+    """Show a shader intermediate value as colour (Bread-style debug view)."""
+    cid = args.get("capture_id")
+    expression = args.get("expression")
+    if not expression:
+        raise OpError("bad_params", "expression is required, e.g. 'albedo' "
+                      "or 'normal * 0.5 + 0.5'")
+    source = args.get("source")
+    stage = args.get("stage") or "Pixel"
+    if not source:
+        shader = router.call("get_shader", {
+            "capture_id": cid, "event_id": args.get("event_id"),
+            "stage": stage})
+        sources = shader.get("sources") or []
+        source = sources[0].get("contents") if sources else None
+        if not source:
+            raise OpError("no_source",
+                          "Bound shader has no readable source; pass source "
+                          "explicitly or use disassemble_shader + debug_shader.")
+    injected, pattern = _inject_visualization(source, expression)
+    if injected is None:
+        return {"applied": False, "expression": expression,
+                "evidence": "heuristic",
+                "guidance": "No known colour-output pattern matched. Edit "
+                            "the source so the final output is "
+                            "vec4(vec3(%s), 1.0) (GLSL) or "
+                            "float4(float3(%s), 1.0) (HLSL), then call "
+                            "shader_edit mode=replace." % (expression, expression),
+                "source_chars": len(source)}
+    out = {"applied": False, "expression": expression, "pattern": pattern,
+           "injected_source": injected, "evidence": "derived",
+           "note": "Scalar/vec3 expressions are broadcast to RGB; scale "
+                   "values outside [0,1] yourself (e.g. 'x * 0.1')."}
+    if args.get("apply"):
+        result = router.call("shader_edit", {
+            "capture_id": cid, "event_id": args.get("event_id"),
+            "stage": stage, "mode": "replace",
+            "encoding": args.get("encoding") or "GLSL",
+            "entry_point": args.get("entry_point") or "main",
+            "source": injected})
+        out["applied"] = True
+        out["shader_edit"] = result
+        out["note"] += " Restore with shader_edit mode=restore."
+    return out
+
+
 TOOLS = [
     Tool("doctor", "Diagnose the environment: RenderDoc install, Python module, "
          "renderdoccmd, live bridge windows, open captures. Start here when "
@@ -391,6 +551,12 @@ TOOLS = [
          _obj(dict(CAP)), _op("frame_overview"), "core"),
     Tool("list_passes", "Render passes derived from marker regions with draw/triangle counts.",
          _obj(dict(CAP)), _op("list_passes"), "core"),
+    Tool("frame_graph", "Frame flow graph: passes as nodes, resources as "
+         "producer->consumer edges, plus a Mermaid flowchart. Derived from "
+         "resource usage mapped to marker passes.",
+         _obj({**CAP, "kind": _s("textures (default) | buffers | all."),
+               "limit": _i("Max resources to check (default 64, cap 256).")}),
+         _frame_graph, "core"),
     Tool("get_pass", "One pass with output targets at its first/last event.",
          _obj({**CAP, "name": _s("Pass/marker name substring.")}), _op("get_pass")),
     Tool("pipeline_state", "Pipeline state at an event: common PipeState getters, bound "
@@ -436,6 +602,22 @@ TOOLS = [
                "slot": _i("Constant block slot index."),
                "offset": _i("Byte offset override."), "length": _i("Byte length override.")}),
          _op("cbuffer"), "core"),
+    Tool("cbuffer_edit", "Live-edit constant buffer parameters: "
+         "mode=preview computes patched bytes + diff; mode=apply patches "
+         "replay where the RenderDoc build exposes a buffer-override API "
+         "(upstream Python has none - preview then bake via shader_edit); "
+         "mode=restore undoes an apply.",
+         _obj({**CAP, **EVENT, **RES,
+               "mode": {"type": "string", "enum": ["preview", "apply", "restore"]},
+               "stage": _s("Stage (default Pixel)."),
+               "slot": _i("Constant block slot index (default 0)."),
+               "edits": {"type": "array", "description":
+                         "Typed edits: {name?, offset, type: float|float2|"
+                         "float3|float4|int*|uint*|bool, values:[...]} or "
+                         "{offset, base64}. Offsets are within the bound "
+                         "constant block (see cbuffer_contents).",
+                         "items": {"type": "object"}}}),
+         _op("cbuffer_edit"), "full", read_only=False, destructive=True),
     Tool("list_resources", "Resources/textures/buffers in the capture, filterable by kind and name.",
          _obj({**CAP, **PAGE, "kind": _s("all|textures|buffers|shader|..."),
                "query": _s("Name substring.")}),
@@ -523,6 +705,20 @@ TOOLS = [
                "format": _s("Image format for texture mode."),
                "mip": _i("Mip."), "slice": _i("Slice."), "stage": _s("Mesh stage.")},
               ["output_path"]), _export, "core", read_only=False),
+    Tool("visualize_shader", "Visualize a shader intermediate value as "
+         "colour: rewrites the bound (or supplied) shader's final output "
+         "to vec4(vec3(expression),1); apply=true hot-replaces it via "
+         "shader_edit. Restore with shader_edit mode=restore.",
+         _obj({**CAP, **EVENT,
+               "expression": _s("Expression to show, e.g. 'albedo' or "
+                                "'normal * 0.5 + 0.5'."),
+               "stage": _s("Stage (default Pixel)."),
+               "source": _s("Shader source override; default reads the bound shader."),
+               "encoding": _s("Encoding for apply (default GLSL)."),
+               "entry_point": _s("Entry point (default main)."),
+               "apply": _b("Hot-replace the shader (default false: return "
+                           "injected source only).")}),
+         _visualize_shader, "full", read_only=False, destructive=True),
     Tool("shader_edit", "Hot shader editing: mode=encodings|build|replace|restore|"
          "restore_all. Replace swaps the bound shader for subsequent replay.",
          _obj({**CAP, **EVENT, **RES,

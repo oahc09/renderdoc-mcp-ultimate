@@ -1614,6 +1614,134 @@ def op_eval(state, params):
             "evidence": "measured"}
 
 
+# -- cbuffer live edit (mechanism distilled from renderdocBread) ----------
+# Upstream RenderDoc's Python API has no buffer-creation/override call, so
+# applying an edit needs a fork API (CreateBuffer / SetBufferOverride*).
+# Preview always works: it computes the exact patched bytes and diff.
+
+_PATCH_FORMATS = {
+    "float": ("f", 1), "float2": ("f", 2), "float3": ("f", 3), "float4": ("f", 4),
+    "int": ("i", 1), "int2": ("i", 2), "int3": ("i", 3), "int4": ("i", 4),
+    "uint": ("I", 1), "uint2": ("I", 2), "uint3": ("I", 3), "uint4": ("I", 4),
+    "bool": ("I", 1),
+}
+
+
+def _patch_bytes(data, edits):
+    """Apply typed edits to a bytearray copy; return (patched, diff list)."""
+    import struct
+    patched = bytearray(data)
+    diff = []
+    for edit in edits or []:
+        offset = int(edit.get("offset") or 0)
+        if edit.get("base64"):
+            raw = base64.b64decode(edit["base64"])
+            kind = "bytes"
+        else:
+            kind = str(edit.get("type") or "float").lower()
+            if kind not in _PATCH_FORMATS:
+                raise OpError("bad_params", "edit type must be one of %s or base64"
+                              % sorted(_PATCH_FORMATS))
+            fmt, count = _PATCH_FORMATS[kind]
+            values = edit.get("values")
+            if values is None:
+                values = [edit.get("value")]
+            values = list(values)[:count]
+            if len(values) < count:
+                raise OpError("bad_params",
+                              "%s needs %d values, got %d" % (kind, count, len(values)))
+            raw = struct.pack("<" + fmt * count, *values)
+        if offset < 0 or offset + len(raw) > len(patched):
+            raise OpError("bad_params",
+                          "edit at offset %d (%d bytes) exceeds buffer size %d"
+                          % (offset, len(raw), len(patched)))
+        before = bytes(patched[offset:offset + len(raw)])
+        patched[offset:offset + len(raw)] = raw
+        diff.append({"name": edit.get("name"), "offset": offset, "type": kind,
+                     "before_base64": base64.b64encode(before).decode("ascii"),
+                     "after_base64": base64.b64encode(raw).decode("ascii")})
+    return bytes(patched), diff
+
+
+def op_cbuffer_edit(state, params):
+    session = state.session(params)
+    rd = state.require_rd()
+    mode = params.get("mode") or "preview"
+    c = session.controller
+    if mode == "restore":
+        original = params.get("resource_id")
+        if not original:
+            raise OpError("bad_params", "restore needs resource_id (the buffer)")
+        original_id = _resource_id(rd, original, session)
+        for method in ("ClearBufferOverrideGPU", "ClearBufferOverride"):
+            if hasattr(c, method):
+                getattr(c, method)(original_id)
+                return {"restored": str(original_id), "via": method,
+                        "evidence": "measured"}
+        replacement = session.replacements.pop(str(original_id), None)
+        c.RemoveReplacement(original_id)
+        if replacement is not None:
+            try:
+                c.FreeTargetResource(_resource_id(rd, replacement, session))
+            except Exception:
+                pass
+        return {"restored": str(original_id), "via": "RemoveReplacement",
+                "evidence": "measured"}
+    if mode not in ("preview", "apply"):
+        raise OpError("bad_params", "mode must be preview|apply|restore")
+    _set_event(state, session, params.get("event_id"))
+    # Resolve the bound constant buffer through the existing cbuffer op.
+    slot = int(params.get("slot") or 0)
+    info = op_cbuffer(state, dict(params, slot=slot))
+    buffer_id = _resource_id(rd, info["buffer_id"], session)
+    base_offset = int(info.get("offset") or 0)
+    length = int(info.get("length") or 0)
+    data = bytes(c.GetBufferData(buffer_id, base_offset, length))
+    if not data:
+        raise OpError("no_data", "Bound constant buffer returned no bytes at "
+                      "offset %d length %d" % (base_offset, length))
+    patched, diff = _patch_bytes(data, params.get("edits") or [])
+    out = {"mode": mode, "buffer_id": str(buffer_id), "slot": slot,
+           "base_offset": base_offset, "size_bytes": len(data), "diff": diff,
+           "evidence": "measured"}
+    if mode == "preview":
+        out["patched_base64"] = base64.b64encode(patched).decode("ascii")
+        out["note"] = ("Preview only. mode=apply needs a fork buffer-override "
+                       "API; upstream RenderDoc Python has none.")
+        return out
+    # apply: try fork APIs in order of preference.
+    for method in ("SetBufferOverrideGPU", "SetBufferOverride"):
+        if hasattr(c, method):
+            getattr(c, method)(buffer_id, base_offset, patched)
+            out.update({"applied": True, "via": method,
+                        "note": "Subsequent replay uses patched constants; "
+                                "restore with mode=restore."})
+            return out
+    if hasattr(c, "CreateBuffer"):
+        desc = None
+        for buf in c.GetBuffers():
+            if str(buf.resourceId) == str(buffer_id):
+                desc = buf
+                break
+        full = bytearray(c.GetBufferData(buffer_id, 0, 0))
+        full[base_offset:base_offset + len(patched)] = patched
+        new_id = c.CreateBuffer(desc, bytes(full))
+        c.ReplaceResource(buffer_id, new_id)
+        session.replacements[str(buffer_id)] = new_id
+        out.update({"applied": True, "via": "CreateBuffer+ReplaceResource",
+                    "replacement_id": str(new_id),
+                    "note": "Restore with mode=restore."})
+        return out
+    raise OpError(
+        "unsupported_upstream",
+        "This RenderDoc build exposes no buffer-override API "
+        "(SetBufferOverride*/CreateBuffer), so cbuffer edits cannot be "
+        "applied in replay. Preview bytes are available with mode=preview.",
+        "renderdocBread implements this in its C++ fork; upstream Python "
+        "API cannot. Alternatives: shader_edit replace with constants "
+        "baked in, or change the value in the application and recapture.")
+
+
 OPS = {
     "info": op_info,
     "open_capture": op_open_capture,
@@ -1636,6 +1764,7 @@ OPS = {
     "disassemble": op_disassemble,
     "search_shaders": op_search_shaders,
     "cbuffer": op_cbuffer,
+    "cbuffer_edit": op_cbuffer_edit,
     "list_resources": op_list_resources,
     "resource_info": op_resource_info,
     "resource_usage": op_resource_usage,

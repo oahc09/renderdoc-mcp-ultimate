@@ -3,7 +3,7 @@
 Generated from the registry in `src/renderdoc_mcp_ultimate/tool_registry.py` —
 the registry is the source of truth; this file is a readable snapshot.
 
-Profiles: **core** 28 tools (default) · **full** 53 · **expert** 55 (adds gated eval + API search).
+Profiles: **core** 29 tools (default) · **full** 56 · **expert** 58 (adds gated eval + API search).
 
 ## core
 
@@ -100,6 +100,14 @@ One-call frame summary: API, counts, passes, top draws, texture/buffer memory an
 Render passes derived from marker regions with draw/triangle counts.
 
 - Arguments: `capture_id`
+- Required: —
+- Read-only: yes
+
+### `frame_graph`
+
+Frame flow graph: passes as nodes, resources as producer->consumer edges, plus a Mermaid flowchart. Derived from resource usage mapped to marker passes.
+
+- Arguments: `capture_id`, `kind`, `limit`
 - Required: —
 - Read-only: yes
 
@@ -281,6 +289,14 @@ Search shader source across the capture for a substring; returns file/line hits.
 - Required: `query`
 - Read-only: yes
 
+### `cbuffer_edit`
+
+Live-edit constant buffer parameters: mode=preview computes patched bytes + diff; mode=apply patches replay where the RenderDoc build exposes a buffer-override API (upstream Python has none - preview then bake via shader_edit); mode=restore undoes an apply.
+
+- Arguments: `capture_id`, `event_id`, `resource_id`, `resource_name`, `mode`, `stage`, `slot`, `edits`
+- Required: —
+- Read-only: no
+
 ### `texture_stats`
 
 Texture min/max values and optional histogram at an event.
@@ -353,13 +369,21 @@ Per-event GPU duration (EventGPUDuration), slowest first.
 - Required: —
 - Read-only: yes
 
+### `visualize_shader`
+
+Visualize a shader intermediate value as colour: rewrites the bound (or supplied) shader's final output to vec4(vec3(expression),1); apply=true hot-replaces it via shader_edit. Restore with shader_edit mode=restore.
+
+- Arguments: `capture_id`, `event_id`, `expression`, `stage`, `source`, `encoding`, `entry_point`, `apply`
+- Required: —
+- Read-only: no
+
 ### `shader_edit`
 
 Hot shader editing: mode=encodings|build|replace|restore|restore_all. Replace swaps the bound shader for subsequent replay.
 
 - Arguments: `capture_id`, `event_id`, `resource_id`, `resource_name`, `mode`, `stage`, `encoding`, `entry_point`, `source`, `source_base64`
 - Required: —
-- Read-only: no · destructive
+- Read-only: no
 
 ### `capture_frame`
 
@@ -367,7 +391,7 @@ Launch an app hooked for capture, inject into a PID, or wait for a new .rdc to a
 
 - Arguments: `mode`, `executable`, `args`, `working_dir`, `capture_file`, `pid`, `directory`, `timeout`
 - Required: —
-- Read-only: no · destructive
+- Read-only: no
 
 ### `list_targets`
 
@@ -391,7 +415,7 @@ Capture file sections and shader-debug dependencies: mode=list|extract|dependenc
 
 - Arguments: `capture_id`, `path`, `mode`, `name`, `index`, `output_path`, `max_bytes`
 - Required: —
-- Read-only: no · destructive
+- Read-only: no
 
 ### `thumbnail`
 
@@ -449,15 +473,4 @@ EXPERT, gated: execute Python in the replay process with rd/controller/session i
 
 - Arguments: `capture_id`, `code`
 - Required: `code`
-- Read-only: no · destructive
-
-## Assertion specs (assert_check)
-
-```json
-{"kind":"count","field":"draws","op":"le","expected":500}
-{"kind":"pixel","id":"center","x":960,"y":540,"expected":[0.5,0.25,0.125,1.0],"tolerance":0.01}
-{"kind":"state","path":"shaders.Pixel","event_id":30,"expected":"ResourceId::201"}
-{"kind":"clean"}
-```
-
-Exit code of `renderdoc-mcp-ultimate call assert_check ...` is non-zero on failure, for CI.
+- Read-only: no

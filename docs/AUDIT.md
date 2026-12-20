@@ -59,3 +59,21 @@ async/cache/batch/report/VRAM (#6), hub/handles/provenance/print-config (#7),
 search_api + gated eval + image texture (#8). Rejected: arbitrary eval by
 default, bundled binaries, pinned SDK/RenderDoc, RenderDuck-only camera as
 core, recompiling bindings as onboarding.
+
+## Addendum 2026-12-20: Straw1997/renderdocBread (BreadUltra)
+
+Not an MCP server: a RenderDoc fork (1.46 base, MIT, Windows portable,
+embedded AI in qrenderdoc). Audited from README + commit history at
+`3906e66` (2026-12-18); mechanism only, no code copied.
+
+Absorbed in v1.1.0: frame flow graph -> `frame_graph`; CBuffer live edit
+-> `cbuffer_edit` (preview everywhere; apply needs the fork's C++ buffer
+override, upstream Python API has none - stated honestly in-tool);
+shader intermediate visualization -> `visualize_shader` +
+`visualize_variable` prompt.
+
+Deferred: RT region annotation -> region_query (pixel_history exists);
+parameter aliases / project association (sidecar context); Unity effect
+restoration (export bundle could grow mesh+texture+shader+params).
+Rejected: "AI 破甲" safety-boundary bypass, agent monitor UI, mesh/UV
+viewer GUI, forking RenderDoc itself (lags upstream, 1.46 vs 1.47).

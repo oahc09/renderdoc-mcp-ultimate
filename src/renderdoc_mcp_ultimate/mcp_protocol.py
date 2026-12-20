@@ -42,6 +42,10 @@ PROMPTS = [
                    {"name": "capture_b", "required": True}]},
     {"name": "mobile_gpu_check", "description": "Tile-based GPU risk review.",
      "arguments": [{"name": "capture_path", "required": False}]},
+    {"name": "visualize_variable",
+     "description": "Show a shader intermediate value as colour.",
+     "arguments": [{"name": "expression", "required": True},
+                   {"name": "event_id", "required": False}]},
 ]
 
 PROMPT_TEXT = {
@@ -64,6 +68,11 @@ PROMPT_TEXT = {
         "performance], inspect pass structure for mid-pass readbacks and "
         "full-screen bandwidth, check largest textures for compression. "
         "Separate measured facts from tile-GPU heuristics.",
+    "visualize_variable": "At event {event_id}, visualize_shader with "
+        "expression '{expression}' (apply=false first, review the injected "
+        "source, then apply=true), pick_pixel/sample_texture_region on the "
+        "output to read values back, then shader_edit mode=restore. Scale "
+        "the expression into [0,1] if values clip.",
 }
 
 

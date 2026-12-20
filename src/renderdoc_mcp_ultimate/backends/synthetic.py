@@ -4,7 +4,9 @@ Every result is labelled evidence="synthetic". It exists so the protocol,
 tool registry, analysis, diff and assertion layers can be verified anywhere;
 it never pretends to be a real capture.
 """
-from ..renderdoc_ops import OpError
+import base64
+
+from ..renderdoc_ops import OpError, _patch_bytes
 
 ACTIONS = [
     {"event_id": 1, "action_id": 1, "name": "ShadowPass", "flags": ["PushMarker"],
@@ -245,8 +247,10 @@ class SyntheticBackend:
                                "constantBlocks": [{"name": "Camera", "byteSize": 256,
                                                    "bufferBacked": True}]},
                 "sources": [{"filename": "hero.frag",
-                             "contents": "void main() { /* synthetic */ }",
-                             "truncated": False, "total_chars": 34}]}
+                             "contents": ("#version 450\nlayout(location=0) out vec4 outColor;\n"
+                             "void main() { vec3 albedo = vec3(0.5); "
+                             "outColor = vec4(albedo, 1.0); }"),
+                             "truncated": False, "total_chars": 118}]}
 
     def op_disassemble(self, params):
         self._session(params)
@@ -270,6 +274,26 @@ class SyntheticBackend:
                 "offset": 0, "length": 256,
                 "variables": [{"name": "viewProj", "value": {"floatValue": [1, 0, 0, 0]}}],
                 "evidence": "synthetic"}
+
+
+    def op_cbuffer_edit(self, params):
+        self._session(params)
+        mode = params.get("mode") or "preview"
+        if mode == "restore":
+            return {"restored": params.get("resource_id") or "ResourceId::202",
+                    "via": "synthetic", "evidence": "synthetic"}
+        if mode not in ("preview", "apply"):
+            raise OpError("bad_params", "mode must be preview|apply|restore")
+        data = bytes(256)
+        patched, diff = _patch_bytes(data, params.get("edits") or [])
+        out = {"mode": mode, "buffer_id": "ResourceId::202",
+               "slot": int(params.get("slot") or 0), "base_offset": 0,
+               "size_bytes": 256, "diff": diff, "evidence": "synthetic"}
+        if mode == "preview":
+            out["patched_base64"] = base64.b64encode(patched).decode("ascii")
+        else:
+            out.update({"applied": True, "via": "synthetic"})
+        return out
 
     def op_list_resources(self, params):
         self._session(params)

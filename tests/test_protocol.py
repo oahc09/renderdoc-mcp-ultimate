@@ -93,7 +93,7 @@ class ProfileTest(unittest.TestCase):
         full = McpProtocol(BackendRouter(mock=True), "full").handle(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
         self.assertLess(len(core), len(full))
-        self.assertEqual(len(core), 28)
+        self.assertEqual(len(core), 29)
 
     def test_tool_outside_profile_is_tool_error(self):
         proto = McpProtocol(BackendRouter(mock=True), "core")

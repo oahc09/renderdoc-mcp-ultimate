@@ -102,6 +102,72 @@ class MockEndToEndTest(unittest.TestCase):
         self.assertEqual(status["open_captures"], [])
 
 
+class BreadMechanismsTest(unittest.TestCase):
+    """frame_graph / cbuffer_edit / visualize_shader (renderdocBread)."""
+
+    def setUp(self):
+        self.router = BackendRouter(mock=True)
+        self.cid = call(self.router, "open_capture",
+                        {"path": "synthetic.rdc"})["capture_id"]
+
+    def test_frame_graph_edges_and_mermaid(self):
+        graph = call(self.router, "frame_graph", {"capture_id": self.cid})
+        self.assertEqual(graph["evidence"], "derived")
+        self.assertEqual([p["name"] for p in graph["passes"]],
+                         ["ShadowPass", "GBufferPass", "LightingPass"])
+        pairs = {(e["from_pass"], e["to_pass"]) for e in graph["edges"]}
+        # Synthetic usage: written at event 30 (GBuffer), read at 50 (Lighting).
+        self.assertIn(("GBufferPass", "LightingPass"), pairs)
+        self.assertTrue(graph["mermaid"].startswith("flowchart LR"))
+        self.assertIn("-->", graph["mermaid"])
+
+    def test_cbuffer_edit_preview_diff(self):
+        import base64 as b64
+        import struct
+        result = call(self.router, "cbuffer_edit", {
+            "capture_id": self.cid, "mode": "preview", "slot": 0,
+            "edits": [{"name": "exposure", "offset": 16, "type": "float",
+                       "values": [2.5]},
+                      {"offset": 32, "type": "float3",
+                       "values": [1.0, 0.5, 0.25]}]})
+        self.assertEqual(len(result["diff"]), 2)
+        patched = b64.b64decode(result["patched_base64"])
+        self.assertEqual(struct.unpack_from("<f", patched, 16)[0], 2.5)
+        self.assertEqual(struct.unpack_from("<3f", patched, 32),
+                         (1.0, 0.5, 0.25))
+        with self.assertRaises(OpError):
+            call(self.router, "cbuffer_edit", {
+                "capture_id": self.cid, "mode": "preview",
+                "edits": [{"offset": 9999, "type": "float", "values": [1.0]}]})
+
+    def test_cbuffer_edit_apply_and_restore_synthetic(self):
+        applied = call(self.router, "cbuffer_edit", {
+            "capture_id": self.cid, "mode": "apply",
+            "edits": [{"offset": 0, "type": "uint", "values": [7]}]})
+        self.assertTrue(applied["applied"])
+        restored = call(self.router, "cbuffer_edit", {
+            "capture_id": self.cid, "mode": "restore",
+            "resource_id": "ResourceId::202"})
+        self.assertEqual(restored["restored"], "ResourceId::202")
+
+    def test_visualize_shader_injection(self):
+        result = call(self.router, "visualize_shader", {
+            "capture_id": self.cid, "expression": "albedo"})
+        self.assertFalse(result["applied"])
+        self.assertIn("outColor = vec4(vec3(albedo), 1.0)",
+                      result["injected_source"])
+        hlsl = call(self.router, "visualize_shader", {
+            "capture_id": self.cid, "expression": "normal * 0.5 + 0.5",
+            "source": "float4 main() : SV_Target { return float4(c, 1); }"})
+        self.assertIn("return float4(float3(normal * 0.5 + 0.5), 1.0)",
+                      hlsl["injected_source"])
+        unknown = call(self.router, "visualize_shader", {
+            "capture_id": self.cid, "expression": "x",
+            "source": "void main() { }"})
+        self.assertIn("guidance", unknown)
+
+
+
 class RegistryTest(unittest.TestCase):
     def test_tool_names_unique_and_schemas_valid(self):
         names = [t.name for t in TOOLS]

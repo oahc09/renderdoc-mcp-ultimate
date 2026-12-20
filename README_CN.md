@@ -20,8 +20,8 @@ eval 式内省。本项目把这些机制提炼融合（原创实现，见 [NOTI
 - **三后端一工具面。** headless 子进程回放 `.rdc`（隔离崩溃与 ABI）、
   qrenderdoc live 桥扩展复用你已打开的 capture（多窗口）、
   `renderdoccmd` 做 capture/inject/convert/缩略图。
-- **55 个工具分档。** `core` 28 个（默认，省上下文）、`full` 53 个
-  （加描述符/Shader 热编辑/sections/报告）、`expert` 55 个
+- **58 个工具分档。** `core` 29 个（默认，省上下文）、`full` 56 个
+  （加描述符/Shader 热编辑/sections/报告）、`expert` 58 个
   （加 live API 搜索与门控的 `eval_python`，不加 `--enable-eval` 不启用）。
 - **摘要优先、分页、有界。** 先 overview/pass 列表再下钻；列表都支持
   `limit`/`offset`；字节/文本截断有显式标记。

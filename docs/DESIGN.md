@@ -15,7 +15,7 @@ renderdoc-mcp-ultimate (Python ≥3.10, zero runtime dependencies)
   cli.py        serve / doctor / print-config / install-extension / call / demo
   transports.py     stdio NDJSON + Streamable HTTP transports
   mcp_protocol.py   MCP 1.0 legacy handshake + MCP 2.0 stateless (2026-07-28)
-  tool_registry.py      registry (55 tools), profiles core/full/expert, schemas
+  tool_registry.py      registry (58 tools), profiles core/full/expert, schemas
   backend_router.py     capture_id -> backend routing, path confinement, doctor
   install_discovery.py  RenderDoc install / module / renderdoccmd discovery
   diagnostics.py   derived diagnostics, diff, assertions, reports (server-side)
