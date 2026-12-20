@@ -52,6 +52,12 @@ class _Controller(object):
     def GetResources(self):
         return self._resources
 
+    def GetTextures(self):
+        return [r for r in self._resources if str(r.type) == "Texture"]
+
+    def GetBuffers(self):
+        return [r for r in self._resources if str(r.type) == "Buffer"]
+
     def SetFrameEvent(self, event_id, force):
         pass
 
@@ -69,8 +75,9 @@ class _Controller(object):
 
 
 def _state_and_session():
-    resources = [SimpleNamespace(resourceId=_Id(116), name="rt"),
-                 SimpleNamespace(resourceId=_Id(168), name="env")]
+    resources = [SimpleNamespace(resourceId=_Id(116), name="rt", type="Texture"),
+                 SimpleNamespace(resourceId=_Id(168), name="env", type="Texture"),
+                 SimpleNamespace(resourceId=_Id(200), name="cb", type="Buffer")]
     controller = _Controller(resources)
     session = ops.Session("live", "x.rdc", None, controller)
     rd = _fake_rd()
@@ -131,6 +138,31 @@ class ShaderEditReplacementLifecycle(unittest.TestCase):
         self.assertEqual(session.replacements, {})
         for rid in built:
             self.assertIn(rid, controller.freed)
+
+
+class ListResourcesShape(unittest.TestCase):
+    def test_all_kind_returns_dicts_with_ids(self):
+        # Real ResourceDescription proxies degrade to strings under
+        # to_jsonable; the op must build explicit dicts (frame_graph needs
+        # resource_id/name on every entry).
+        state, session, _, _ = _state_and_session()
+        out = ops.op_list_resources(state, {"kind": "all"})
+        rows = out["resources"]
+        self.assertTrue(all(isinstance(r, dict) for r in rows))
+        self.assertEqual(rows[0]["resource_id"], "ResourceId::116")
+        self.assertEqual(rows[0]["name"], "rt")
+
+    def test_kind_filter_uses_type(self):
+        state, session, _, _ = _state_and_session()
+        out = ops.op_list_resources(state, {"kind": "buffer"})
+        self.assertEqual([r["resource_id"] for r in out["resources"]],
+                         ["ResourceId::200"])
+
+    def test_textures_branch_carries_resource_id_alias(self):
+        state, session, _, _ = _state_and_session()
+        out = ops.op_list_resources(state, {"kind": "textures"})
+        self.assertEqual({r["resource_id"] for r in out["resources"]},
+                         {"ResourceId::116", "ResourceId::168"})
 
 
 class ExtensionManifest(unittest.TestCase):

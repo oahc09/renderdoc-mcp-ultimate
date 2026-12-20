@@ -998,16 +998,23 @@ def op_list_resources(state, params):
     kind = (params.get("kind") or "all").lower()
     if kind == "textures":
         items = [dict(to_jsonable(t, max_items=32),
+                      resource_id=str(t.resourceId),
                       name=_resource_name(session, str(t.resourceId)))
                  for t in session.controller.GetTextures()]
     elif kind == "buffers":
         items = [dict(to_jsonable(b, max_items=32),
+                      resource_id=str(b.resourceId),
                       name=_resource_name(session, str(b.resourceId)))
                  for b in session.controller.GetBuffers()]
     else:
-        items = [to_jsonable(r, max_items=32) for r in _resources(state, session)]
+        # ResourceDescription proxies degrade to strings under to_jsonable;
+        # build explicit dicts so ids/names survive (frame_graph needs them).
+        items = [{"resource_id": str(r.resourceId),
+                  "name": str(getattr(r, "name", "") or ""),
+                  "type": str(getattr(r, "type", ""))}
+                 for r in _resources(state, session)]
         if kind != "all":
-            items = [i for i in items if kind in str(i.get("type", "")).lower()]
+            items = [i for i in items if kind in i["type"].lower()]
     if params.get("query"):
         needle = str(params["query"]).lower()
         items = [i for i in items if needle in str(i.get("name", "")).lower()]
