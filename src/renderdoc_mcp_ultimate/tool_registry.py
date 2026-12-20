@@ -495,9 +495,16 @@ def _visualize_shader(router, args):
             "encoding": args.get("encoding") or "GLSL",
             "entry_point": args.get("entry_point") or "main",
             "source": injected})
-        out["applied"] = True
         out["shader_edit"] = result
-        out["note"] += " Restore with shader_edit mode=restore."
+        # Only claim applied when the backend actually registered a
+        # replacement; the synthetic backend answers encodings for every
+        # mode and must not be reported as a hot-replace.
+        out["applied"] = bool(result.get("replaced"))
+        if out["applied"]:
+            out["note"] += " Restore with shader_edit mode=restore."
+        else:
+            out["note"] += (" Backend registered no replacement (see shader_edit "
+                            "result); injected source is return-only.")
     return out
 
 

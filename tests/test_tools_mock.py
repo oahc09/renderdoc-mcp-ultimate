@@ -194,5 +194,22 @@ class RegistryTest(unittest.TestCase):
             router.close()
 
 
+    def test_visualize_shader_apply_honest_on_synthetic(self):
+        # The synthetic backend answers encodings for every shader_edit mode;
+        # visualize_shader must not claim a hot-replace that did not happen.
+        # mock=True keeps the test hermetic even when a live bridge runs here.
+        router = BackendRouter(mock=True)
+        try:
+            cid = call(router, "open_capture", {})["capture_id"]
+            out = call(router, "visualize_shader", {
+                "capture_id": cid, "event_id": 10, "expression": "albedo",
+                "apply": True})
+            self.assertTrue(out["injected_source"])
+            self.assertFalse(out["applied"])
+            self.assertIn("no replacement", out["note"])
+        finally:
+            router.close()
+
+
 if __name__ == "__main__":
     unittest.main()
