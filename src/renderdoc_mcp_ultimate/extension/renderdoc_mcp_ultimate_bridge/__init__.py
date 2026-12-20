@@ -106,7 +106,9 @@ def _live_ui(params):
                                              _state.sessions.get("live"))
             viewer = _ctx.GetTextureViewer()
             if viewer is not None and hasattr(viewer, "ViewTexture"):
-                viewer.ViewTexture(rid, 0, 0)
+                # v1.47 signature: (ResourceId, CompType, bool focus);
+                # SWIG rejects plain ints for the enum/bool arguments.
+                viewer.ViewTexture(rid, rd.CompType.Typeless, True)
                 return {"viewing": str(rid)}
         except Exception as exc:
             raise renderdoc_ops.OpError("unsupported_frontend",
@@ -123,7 +125,14 @@ def _serve_tcp(port_holder):
         return False
     try:
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows SO_REUSEADDR lets a second process bind a port already in
+        # LISTEN state, so two bridges would claim the same port and clients
+        # would reach the wrong window (bad token). Exclusive bind makes the
+        # port scan below actually skip occupied ports.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         for port in range(19876, 19976):
             try:
                 server.bind(("127.0.0.1", port))

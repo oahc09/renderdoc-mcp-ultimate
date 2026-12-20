@@ -117,5 +117,39 @@ class CliTest(unittest.TestCase):
                 self.assertTrue(os.path.isfile(os.path.join(dest, name)), name)
 
 
+class BridgePortTest(unittest.TestCase):
+    def test_second_bridge_skips_occupied_port(self):
+        # Windows SO_REUSEADDR lets a second process bind a port already in
+        # LISTEN state; two bridges would then claim the same port and
+        # clients would reach the wrong window. The port scan must skip it.
+        import importlib.util
+        import socket
+        # The repo extension dir carries only __init__.py + manifest; the
+        # installer copies renderdoc_ops/jsonable next to it, so load from
+        # a fresh install like qrenderdoc would.
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = install_extension(tmp)
+            path = os.path.join(dest, "__init__.py")
+            spec = importlib.util.spec_from_file_location("rd_bridge_ext", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            blocker.bind(("127.0.0.1", 19876))
+        except OSError:
+            blocker.close()
+            self.skipTest("port 19876 already busy")
+        blocker.listen(1)
+        holder = {"port": None, "ready": threading.Event()}
+        threading.Thread(target=mod._serve_tcp, args=(holder,),
+                         daemon=True).start()
+        try:
+            self.assertTrue(holder["ready"].wait(5))
+            self.assertIsNotNone(holder["port"])
+            self.assertNotEqual(holder["port"], 19876)
+        finally:
+            blocker.close()
+
+
 if __name__ == "__main__":
     unittest.main()
