@@ -16,7 +16,22 @@ RenderDoc fork with embedded AI; mechanism only, original code):
   bound shader's final colour output to show an intermediate expression;
   `apply=true` hot-replaces via shader_edit, restore as usual.
 
-Tool counts: core 29 / full 56 / expert 58. Tests: 42.
+Real-device fixes (2026-12-20, second Vulkan capture round, frame 438):
+
+- Fix: bridge TCP bind uses `SO_EXCLUSIVEADDRUSE` on Windows; `SO_REUSEADDR`
+  let a second qrenderdoc window claim the same LISTEN port, so clients
+  reached the wrong window and failed with bad token.
+- Fix: `live_ui view_texture` calls the v1.47
+  `ViewTexture(ResourceId, CompType, bool)` signature instead of ints.
+- Fix: real-backend `list_resources` builds explicit dicts for the `all`
+  kind (ResourceDescription proxies degraded to strings, crashing
+  `frame_graph`) and adds the `resource_id` alias on textures/buffers.
+- Fix: `visualize_shader` reports `applied` only when the backend actually
+  registered a replacement (synthetic answers encodings for every mode).
+- Verified on real hardware: frame_graph, cbuffer_edit preview (measured),
+  visualize_shader GLSL→SPIR-V hot-replace + restore, view_texture.
+
+Tool counts: core 29 / full 56 / expert 58. Tests: 47.
 
 ## 1.0.1 — 2026-12-19
 
