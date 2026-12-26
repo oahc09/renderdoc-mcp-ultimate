@@ -77,3 +77,22 @@ parameter aliases / project association (sidecar context); Unity effect
 restoration (export bundle could grow mesh+texture+shader+params).
 Rejected: "AI 破甲" safety-boundary bypass, agent monitor UI, mesh/UV
 viewer GUI, forking RenderDoc itself (lags upstream, 1.46 vs 1.47).
+
+## Addendum 2026-12-27: GitHub/X exploration round
+
+Searched GitHub (renderdoc mcp / ai agent / shader debugging) and the web
+for X discussion (no X results surfaced; stated, not invented). New since
+the original nine: BANANASJIM/rdc-cli (212 stars, Unix text streams,
+path-addressed capture contents, split client/remote), formetaohy/Godray
+(39, token-efficient CLI, Metal), Latias94/renderdog (7, Rust in-app API
++ automation MCP), scarletfantasy/renderdoc-mcp (33, AI-first v2 surface),
+taqu/RenderEyeMCP (read-only live bridge, never moves GUI selection),
+zajalist/shadereye (shader compile/render/test MCP).
+
+Absorbed in v1.3.0 (mechanisms, original code): event dossier + analysis
+worklist + probe_texture_regions (nan_inf/local_outlier/gradient) +
+investigation evidence workspace (scarletfantasy); compare_events
+(EdenLabs diff_state). Deferred: rdc-cli path addressing as a resource
+URI scheme, split-client remote replay, RenderEye read-only live mode
+flag, Godray token-budget output mode. Rejected: rebuilding the renderdoc
+Python module from source as onboarding (rdc-cli), Rust rewrite.

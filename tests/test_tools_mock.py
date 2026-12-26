@@ -236,6 +236,65 @@ class V12IterationTest(unittest.TestCase):
 
 
 
+class V13AbsorptionTest(unittest.TestCase):
+    """dossier/worklist/probe/compare/investigation (GitHub exploration)."""
+
+    def setUp(self):
+        self.router = BackendRouter(mock=True)
+        self.cid = call(self.router, "open_capture",
+                        {"path": "synthetic.rdc"})["capture_id"]
+
+    def test_event_dossier(self):
+        dossier = call(self.router, "event_dossier",
+                       {"capture_id": self.cid, "event_id": 30})
+        self.assertEqual(dossier["pass"]["name"], "GBufferPass")
+        self.assertIn("pipeline", dossier)
+        self.assertIn("bindings", dossier)
+
+    def test_analysis_worklist(self):
+        result = call(self.router, "analysis_worklist",
+                      {"capture_id": self.cid, "focus": "performance"})
+        self.assertTrue(result["worklist"])
+        kinds = {i["kind"] for i in result["worklist"]}
+        self.assertIn("finding", kinds)
+        self.assertIn("hot_draw", kinds)
+
+    def test_probe_texture_regions(self):
+        result = call(self.router, "probe_texture_regions", {
+            "capture_id": self.cid, "width": 4, "height": 4,
+            "channel_mode": "luma", "threshold": 0.1})
+        self.assertEqual(result["total_hits"], 16)
+        clean = call(self.router, "probe_texture_regions", {
+            "capture_id": self.cid, "width": 4, "height": 4,
+            "channel_mode": "nan_inf"})
+        self.assertEqual(clean["total_hits"], 0)
+
+    def test_compare_events(self):
+        result = call(self.router, "compare_events", {
+            "capture_id": self.cid, "event_id_a": 30, "event_id_b": 30})
+        self.assertEqual(result["total_diffs"], 0)
+
+    def test_investigation_lifecycle(self):
+        call(self.router, "investigation", {
+            "action": "create", "investigation_id": "case1",
+            "title": "black frame", "capture_id": self.cid})
+        pinned = call(self.router, "investigation", {
+            "action": "pin", "investigation_id": "case1",
+            "tool": "region_query", "event_id": 30,
+            "note": "GBuffer draw writes the black region"})
+        self.assertEqual(pinned["pinned"], 1)
+        summary = call(self.router, "investigation", {
+            "action": "summary", "investigation_id": "case1"})
+        self.assertEqual(summary["evidence_count"], 1)
+        self.assertEqual(summary["title"], "black frame")
+        call(self.router, "investigation",
+             {"action": "close", "investigation_id": "case1"})
+        with self.assertRaises(OpError):
+            call(self.router, "investigation",
+                 {"action": "summary", "investigation_id": "case1"})
+
+
+
 class RegistryTest(unittest.TestCase):
     def test_tool_names_unique_and_schemas_valid(self):
         names = [t.name for t in TOOLS]

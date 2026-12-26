@@ -53,7 +53,9 @@ real-replay verification that did not happen.
 |---|---|
 | MCP legacy 2024-11-05 … 2025-11-25 (stdio + HTTP session) | verified by tests |
 | MCP modern 2026-07-28 (discover, _meta, headers, -32020/-32022) | verified by tests |
-| Tool profiles core 29 / full 57 / expert 59, eval gating | verified by tests |
+| Tool profiles core 31 / full 62 / expert 64, eval gating | verified by tests |
+| event_dossier / analysis_worklist / compare_events / investigation | verified on synthetic |
+| probe_texture_regions (luma/nan_inf/local_outlier/gradient) | verified on synthetic; real texture UNVERIFIED |
 | region_query (grid pixel-history aggregation) | derived; verified on synthetic, real capture UNVERIFIED |
 | cbuffer_edit by variable name (reflection offset/type) | verified on synthetic; real reflection shapes UNVERIFIED |
 | assert pass kind (exists + draw range) | verified by tests |

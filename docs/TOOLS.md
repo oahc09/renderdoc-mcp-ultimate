@@ -3,9 +3,25 @@
 Generated from the registry in `src/renderdoc_mcp_ultimate/tool_registry.py` —
 the registry is the source of truth; this file is a readable snapshot.
 
-Profiles: **core** 29 tools (default) · **full** 57 · **expert** 59 (adds gated eval + API search).
+Profiles: **core** 31 tools (default) · **full** 62 · **expert** 64 (adds gated eval + API search).
 
 ## core
+
+### `event_dossier`
+
+One bounded call for an event: action, owning pass, pipeline state and bindings. Prefer over separate calls.
+
+- Arguments: `capture_id`, `event_id`
+- Required: `event_id`
+- Read-only: yes
+
+### `analysis_worklist`
+
+Ranked next investigation steps from overview + diagnostics (focus=performance|correctness). Heuristic starting point, verify with measured tools.
+
+- Arguments: `capture_id`, `focus`, `limit`
+- Required: —
+- Read-only: yes
 
 ### `doctor`
 
@@ -240,6 +256,30 @@ CI assertions against a capture: count, pixel, state, pass, clean (no error debu
 - Read-only: yes
 
 ## full
+
+### `probe_texture_regions`
+
+Find sparse/active/bad areas in a texture region without exporting it: channel_mode luma|max_rgb|alpha|nan_inf|local_outlier|gradient with threshold.
+
+- Arguments: `capture_id`, `event_id`, `resource_id`, `resource_name`, `x`, `y`, `width`, `height`, `channel_mode`, `threshold`
+- Required: —
+- Read-only: yes
+
+### `compare_events`
+
+Diff pipeline state between two events in one capture (what changed between these draws?).
+
+- Arguments: `capture_id`, `event_id_a`, `event_id_b`
+- Required: `event_id_a`, `event_id_b`
+- Read-only: yes
+
+### `investigation`
+
+Debugging-session workspace: action=create|pin|focus|summary|list|close. Pin evidence notes as you go, summarize the case later.
+
+- Arguments: `capture_id`, `action`, `investigation_id`, `title`, `focus`, `tool`, `note`, `event_id`, `resource_id`
+- Required: —
+- Read-only: no
 
 ### `get_event`
 

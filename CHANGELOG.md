@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0 — 2026-12-27
+
+GitHub/X exploration round (see docs/AUDIT.md addendum; X surfaced no
+results, stated honestly). Mechanisms distilled, original code:
+
+- `event_dossier` (core): one bounded call - event, owning pass,
+  pipeline, bindings.
+- `analysis_worklist` (core): ranked next investigation steps from
+  overview + diagnostics, focus=performance|correctness.
+- `probe_texture_regions` (full): find sparse/active/bad areas without
+  exporting the texture; modes luma|max_rgb|alpha|nan_inf|local_outlier|
+  gradient.
+- `compare_events` (full): pipeline-state diff between two events.
+- `investigation` (full): pin evidence notes during a debugging session,
+  summarize the case later.
+
+Tool counts: core 31 / full 62 / expert 64. Tests: 58.
+
 ## 1.2.0 — 2026-12-27
 
 Self-evolution round: deferred Bread mechanisms + usability hardening.

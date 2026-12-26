@@ -587,7 +587,243 @@ def _region_query(router, args):
                     "at a specific point or debug_shader at a writer event."}
 
 
+# -- v1.3 composites distilled from scarletfantasy/renderdoc-mcp,
+#    BANANASJIM/rdc-cli, EdenLabs/agentic-renderdoc (mechanisms only) ------
+
+def _event_dossier(router, args):
+    """One bounded call: event + pass + pipeline + bindings + shaders."""
+    cid, event_id = args.get("capture_id"), args.get("event_id")
+    if event_id is None:
+        raise OpError("bad_params", "event_id is required")
+    dossier = {"event_id": event_id, "evidence": "measured"}
+    dossier["event"] = router.call("get_event", {
+        "capture_id": cid, "event_id": event_id})
+    passes = router.call("list_passes", {"capture_id": cid})["passes"]
+    dossier["pass"] = next(
+        (p for p in passes
+         if p["first_event"] <= event_id <= p["last_event"]), None)
+    dossier["pipeline"] = router.call("pipeline_state", {
+        "capture_id": cid, "event_id": event_id})
+    try:
+        dossier["bindings"] = router.call("bindings", {
+            "capture_id": cid, "event_id": event_id})
+    except OpError as exc:
+        dossier["bindings_error"] = exc.code
+    return dossier
+
+
+def _analysis_worklist(router, args):
+    """Ranked next investigation steps from overview + diagnostics."""
+    cid = args.get("capture_id")
+    focus = (args.get("focus") or "performance").lower()
+    limit = max(1, min(int(args.get("limit") or 10), 50))
+    overview, events = _overview_and_draws(router, cid)
+    checks = (["performance", "vram", "draws"] if focus == "performance"
+              else ["mobile", "vram", "draws"])
+    analysis = diagnostics.analyze(overview, events, checks)
+    items = []
+    for finding in analysis.get("findings") or []:
+        items.append({"kind": "finding", "severity": finding.get("severity"),
+                      "check": finding.get("check"),
+                      "summary": finding.get("summary"),
+                      "hint": finding.get("hint"),
+                      "evidence": finding.get("evidence", "heuristic")})
+    for draw in (overview.get("top_draws_by_indices") or [])[:5]:
+        items.append({"kind": "hot_draw", "event_id": draw.get("event_id"),
+                      "name": draw.get("name"),
+                      "triangles_estimate": draw.get("num_indices", 0) // 3,
+                      "next": "event_dossier, then action_timings",
+                      "evidence": "derived"})
+    for tex in ((overview.get("memory") or {}).get("largest_textures") or [])[:3]:
+        items.append({"kind": "large_texture",
+                      "resource_id": tex.get("resource_id"),
+                      "name": tex.get("name"), "bytes": tex.get("bytes"),
+                      "next": "texture_stats + resource_usage",
+                      "evidence": "measured"})
+    order = {"high": 0, "medium": 1, "low": 2}
+    items.sort(key=lambda i: order.get(str(i.get("severity")).lower(), 1))
+    return {"focus": focus, "worklist": items[:limit],
+            "total_candidates": len(items), "evidence": "derived",
+            "note": "Ranking is a heuristic starting point, not a verdict; "
+                    "verify with measured timings/pixels."}
+
+
+def _probe_texture_regions(router, args):
+    """Find sparse/active/bad areas in a texture without exporting it."""
+    import math
+    cid = args.get("capture_id")
+    width = max(1, min(int(args.get("width") or 64), 64))
+    height = max(1, min(int(args.get("height") or 64), 64))
+    mode = (args.get("channel_mode") or "luma").lower()
+    threshold = float(args.get("threshold") or 0.5)
+    region = router.call("sample_region", {
+        "capture_id": cid, "resource_id": args.get("resource_id"),
+        "resource_name": args.get("resource_name"),
+        "x": int(args.get("x") or 0), "y": int(args.get("y") or 0),
+        "width": width, "height": height,
+        "event_id": args.get("event_id")})
+    rows = region.get("pixels") or []
+    values = []
+    for row in rows:
+        vals = []
+        for pixel in row:
+            comps = []
+            if isinstance(pixel, dict):
+                for key in ("floatValue", "uintValue", "intValue"):
+                    if pixel.get(key):
+                        comps = [float(c) for c in pixel[key]]
+                        break
+            vals.append(comps)
+        values.append(vals)
+    hits = []
+    flat = [c for row in values for px in row for c in px[:3]]
+    mean = sum(flat) / len(flat) if flat else 0.0
+    for y, row in enumerate(values):
+        for x, comps in enumerate(row):
+            if not comps:
+                continue
+            rgb = (comps + [0.0, 0.0, 0.0])[:3]
+            luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+            score = None
+            if mode == "luma" and luma > threshold:
+                score = luma
+            elif mode == "max_rgb" and max(rgb) > threshold:
+                score = max(rgb)
+            elif mode == "alpha" and len(comps) > 3 and comps[3] > threshold:
+                score = comps[3]
+            elif mode == "nan_inf" and any(
+                    math.isnan(c) or math.isinf(c) for c in comps):
+                score = float("inf")
+            elif mode == "local_outlier" and abs(luma - mean) > threshold:
+                score = abs(luma - mean)
+            elif mode == "gradient" and x + 1 < len(row) and row[x + 1]:
+                nxt = (row[x + 1] + [0.0, 0.0, 0.0])[:3]
+                grad = max(abs(a - b) for a, b in zip(rgb, nxt))
+                if grad > threshold:
+                    score = grad
+            if score is not None:
+                hits.append({"x": int(args.get("x") or 0) + x,
+                             "y": int(args.get("y") or 0) + y,
+                             "value": comps, "score": score})
+    hits.sort(key=lambda h: -h["score"] if h["score"] != float("inf") else 0)
+    return {"channel_mode": mode, "threshold": threshold,
+            "region": {"x": int(args.get("x") or 0), "y": int(args.get("y") or 0),
+                       "width": width, "height": height},
+            "mean_rgb": mean, "hits": hits[:100], "total_hits": len(hits),
+            "evidence": "measured",
+            "note": "Sampled via PickPixel grid; follow up hits with "
+                    "pixel_history / region_query."}
+
+
+def _compare_events(router, args):
+    """Diff pipeline state between two events in one capture."""
+    cid = args.get("capture_id")
+    a_id, b_id = args.get("event_id_a"), args.get("event_id_b")
+    if a_id is None or b_id is None:
+        raise OpError("bad_params", "event_id_a and event_id_b are required")
+    state_a = router.call("pipeline_state", {"capture_id": cid, "event_id": a_id})
+    state_b = router.call("pipeline_state", {"capture_id": cid, "event_id": b_id})
+    diffs = []
+
+    def walk(path, va, vb):
+        if isinstance(va, dict) and isinstance(vb, dict):
+            for key in sorted(set(va) | set(vb)):
+                if key in ("event_id", "evidence"):
+                    continue
+                walk("%s.%s" % (path, key) if path else key,
+                     va.get(key), vb.get(key))
+        elif va != vb:
+            diffs.append({"path": path, "a": va, "b": vb})
+
+    walk("", state_a, state_b)
+    return {"event_id_a": a_id, "event_id_b": b_id, "diffs": diffs[:200],
+            "total_diffs": len(diffs), "evidence": "measured"}
+
+
+def _investigation(router, args):
+    """Pin evidence during a debugging session; summarize later.
+
+    Server-side workspace keyed by investigation_id. Evidence entries are
+    caller-supplied summaries (tool name + note + optional event/resource),
+    never fabricated measurements.
+    """
+    store = getattr(router, "_investigations", None)
+    if store is None:
+        store = router._investigations = {}
+    action = (args.get("action") or "summary").lower()
+    inv_id = args.get("investigation_id") or "default"
+    if action == "create":
+        store[inv_id] = {"id": inv_id, "title": args.get("title"),
+                         "capture_id": args.get("capture_id"),
+                         "focus": args.get("focus"), "evidence": []}
+        return {"created": inv_id, "evidence": "derived"}
+    inv = store.get(inv_id)
+    if inv is None:
+        raise OpError("not_found", "No investigation %r; action=create first"
+                      % inv_id)
+    if action == "pin":
+        entry = {"tool": args.get("tool"), "note": args.get("note"),
+                 "event_id": args.get("event_id"),
+                 "resource_id": args.get("resource_id")}
+        if not entry["note"]:
+            raise OpError("bad_params", "pin needs a note (what this proves)")
+        inv["evidence"].append(entry)
+        return {"pinned": len(inv["evidence"]), "investigation_id": inv_id,
+                "evidence": "derived"}
+    if action == "focus":
+        inv["focus"] = args.get("focus")
+        return {"investigation_id": inv_id, "focus": inv["focus"],
+                "evidence": "derived"}
+    if action == "close":
+        del store[inv_id]
+        return {"closed": inv_id, "evidence": "derived"}
+    if action == "list":
+        return {"investigations": sorted(store), "evidence": "derived"}
+    if action == "summary":
+        return dict(inv, evidence_count=len(inv["evidence"]),
+                    evidence="derived")
+    raise OpError("bad_params",
+                  "action must be create|pin|focus|summary|list|close")
+
+
 TOOLS = [
+    Tool("event_dossier", "One bounded call for an event: action, owning "
+         "pass, pipeline state and bindings. Prefer over separate calls.",
+         _obj({**CAP, **EVENT}, ["event_id"]), _event_dossier, "core"),
+    Tool("analysis_worklist", "Ranked next investigation steps from "
+         "overview + diagnostics (focus=performance|correctness). "
+         "Heuristic starting point, verify with measured tools.",
+         _obj({**CAP, "focus": _s("performance (default) | correctness."),
+               "limit": _i("Max items (default 10, cap 50).")}),
+         _analysis_worklist, "core"),
+    Tool("probe_texture_regions", "Find sparse/active/bad areas in a "
+         "texture region without exporting it: channel_mode luma|max_rgb|"
+         "alpha|nan_inf|local_outlier|gradient with threshold.",
+         _obj({**CAP, **EVENT, **RES,
+               "x": _i("Region left."), "y": _i("Region top."),
+               "width": _i("Width px (default 64, cap 64)."),
+               "height": _i("Height px (default 64, cap 64)."),
+               "channel_mode": _s("luma (default)|max_rgb|alpha|nan_inf|"
+                                  "local_outlier|gradient."),
+               "threshold": {"type": "number",
+                             "description": "Hit threshold (default 0.5)."}}),
+         _probe_texture_regions),
+    Tool("compare_events", "Diff pipeline state between two events in one "
+         "capture (what changed between these draws?).",
+         _obj({**CAP, "event_id_a": _i("First event."),
+               "event_id_b": _i("Second event.")},
+              ["event_id_a", "event_id_b"]), _compare_events),
+    Tool("investigation", "Debugging-session workspace: action=create|pin|"
+         "focus|summary|list|close. Pin evidence notes as you go, "
+         "summarize the case later.",
+         _obj({**CAP, "action": _s("create|pin|focus|summary|list|close."),
+               "investigation_id": _s("Workspace id (default 'default')."),
+               "title": _s("Title (create)."), "focus": _s("Focus note."),
+               "tool": _s("Tool that produced the evidence (pin)."),
+               "note": _s("What this evidence proves (pin, required)."),
+               "event_id": _i("Related event (pin)."),
+               "resource_id": _s("Related resource (pin).")}),
+         _investigation, "full", read_only=False),
     Tool("doctor", "Diagnose the environment: RenderDoc install, Python module, "
          "renderdoccmd, live bridge windows, open captures. Start here when "
          "anything fails.", _obj({}), _doctor, "core"),
