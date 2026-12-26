@@ -193,6 +193,20 @@ def run_assertions(spec, context):
             results.append({"kind": kind, "path": item.get("path"),
                             "expected": item.get("expected"), "actual": actual,
                             "passed": actual == item.get("expected")})
+        elif kind == "pass":
+            passes = context.get("passes") or []
+            match = [p for p in passes
+                     if str(item.get("name") or "").lower()
+                     in str(p.get("name") or "").lower()]
+            passed = bool(match)
+            if passed and item.get("min_draws") is not None:
+                passed = match[0].get("draws", 0) >= int(item["min_draws"])
+            if passed and item.get("max_draws") is not None:
+                passed = match[0].get("draws", 0) <= int(item["max_draws"])
+            results.append({"kind": kind, "name": item.get("name"),
+                            "found": [p.get("name") for p in match],
+                            "draws": match[0].get("draws") if match else None,
+                            "passed": passed})
         else:
             results.append({"kind": kind, "passed": False,
                             "error": "unknown assertion kind"})

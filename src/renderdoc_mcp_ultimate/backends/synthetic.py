@@ -6,7 +6,7 @@ it never pretends to be a real capture.
 """
 import base64
 
-from ..renderdoc_ops import OpError, _patch_bytes
+from ..renderdoc_ops import OpError, _patch_bytes, _resolve_named_edits
 
 ACTIONS = [
     {"event_id": 1, "action_id": 1, "name": "ShadowPass", "flags": ["PushMarker"],
@@ -270,7 +270,13 @@ class SyntheticBackend:
                     "constant_blocks": [{"name": "Camera", "byteSize": 256}],
                     "evidence": "synthetic"}
         return {"stage": "Pixel", "shader_id": "ResourceId::302", "slot": params["slot"],
-                "block": {"name": "Camera"}, "buffer_id": "ResourceId::202",
+                "block": {"name": "Camera", "variables": [
+                    {"name": "viewProj", "type": "Float", "byteOffset": 0,
+                     "rows": 4, "columns": 4},
+                    {"name": "exposure", "type": "Float", "byteOffset": 64},
+                    {"name": "sunDir", "type": "Float", "byteOffset": 80,
+                     "rows": 1, "columns": 3}]},
+                "buffer_id": "ResourceId::202",
                 "offset": 0, "length": 256,
                 "variables": [{"name": "viewProj", "value": {"floatValue": [1, 0, 0, 0]}}],
                 "evidence": "synthetic"}
@@ -285,7 +291,10 @@ class SyntheticBackend:
         if mode not in ("preview", "apply"):
             raise OpError("bad_params", "mode must be preview|apply|restore")
         data = bytes(256)
-        patched, diff = _patch_bytes(data, params.get("edits") or [])
+        info = self.op_cbuffer(dict(params, slot=params.get("slot") or 0))
+        edits = _resolve_named_edits(params.get("edits") or [],
+                                     info.get("block"), info.get("variables"))
+        patched, diff = _patch_bytes(data, edits)
         out = {"mode": mode, "buffer_id": "ResourceId::202",
                "slot": int(params.get("slot") or 0), "base_offset": 0,
                "size_bytes": 256, "diff": diff, "evidence": "synthetic"}

@@ -53,7 +53,10 @@ real-replay verification that did not happen.
 |---|---|
 | MCP legacy 2024-11-05 … 2025-11-25 (stdio + HTTP session) | verified by tests |
 | MCP modern 2026-07-28 (discover, _meta, headers, -32020/-32022) | verified by tests |
-| Tool profiles core 29 / full 56 / expert 58, eval gating | verified by tests |
+| Tool profiles core 29 / full 57 / expert 59, eval gating | verified by tests |
+| region_query (grid pixel-history aggregation) | derived; verified on synthetic, real capture UNVERIFIED |
+| cbuffer_edit by variable name (reflection offset/type) | verified on synthetic; real reflection shapes UNVERIFIED |
+| assert pass kind (exists + draw range) | verified by tests |
 | frame_graph (pass/resource edges + Mermaid) | derived; verified on synthetic AND real Vulkan capture (2026-12-20). Real-backend `list_resources` had to build explicit dicts (ResourceDescription proxies degrade to strings under to_jsonable); single-pass captures yield 0 cross-pass edges by design |
 | cbuffer_edit preview (patched bytes + diff) | verified on synthetic AND real capture (measured, 496-byte block, 1 diff entry); apply needs fork buffer-override API, upstream Python has none |
 | visualize_shader (output rewrite + optional hot-replace) | injection verified on synthetic/HLSL patterns; real compile VERIFIED 2026-12-20 (GLSL source override → BuildTargetShader SPIR-V hot-replace on Vulkan, restore_all freed it). Bound SPIR-V shaders have no readable source: `no_source` is the honest answer unless source is supplied |

@@ -3,7 +3,7 @@
 Generated from the registry in `src/renderdoc_mcp_ultimate/tool_registry.py` —
 the registry is the source of truth; this file is a readable snapshot.
 
-Profiles: **core** 29 tools (default) · **full** 56 · **expert** 58 (adds gated eval + API search).
+Profiles: **core** 29 tools (default) · **full** 57 · **expert** 59 (adds gated eval + API search).
 
 ## core
 
@@ -107,7 +107,7 @@ Render passes derived from marker regions with draw/triangle counts.
 
 Frame flow graph: passes as nodes, resources as producer->consumer edges, plus a Mermaid flowchart. Derived from resource usage mapped to marker passes.
 
-- Arguments: `capture_id`, `kind`, `limit`
+- Arguments: `capture_id`, `kind`, `limit`, `detail`
 - Required: —
 - Read-only: yes
 
@@ -233,7 +233,7 @@ Compare two open captures: mode=summary|draws|pipeline|resources|framebuffer. Pa
 
 ### `assert_check`
 
-CI assertions against a capture: count, pixel, state, clean (no error debug messages). Returns pass/fail with evidence.
+CI assertions against a capture: count, pixel, state, pass, clean (no error debug messages). Returns pass/fail with evidence.
 
 - Arguments: `capture_id`, `assertions`
 - Required: `assertions`
@@ -342,6 +342,14 @@ Post-transform mesh data (VSOut/GSOut/MeshOut...): format, optionally raw vertex
 Mesh summary at an event: post-VS format + vertex inputs.
 
 - Arguments: `capture_id`, `event_id`, `stage`
+- Required: —
+- Read-only: yes
+
+### `region_query`
+
+Which draws wrote this screen region? Grid-samples pixel_history over the region and ranks writing events (agent form of circling a spot on the render target).
+
+- Arguments: `capture_id`, `event_id`, `resource_id`, `resource_name`, `x`, `y`, `width`, `height`, `grid`
 - Required: —
 - Read-only: yes
 

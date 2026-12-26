@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 — 2026-12-27
+
+Self-evolution round: deferred Bread mechanisms + usability hardening.
+
+- `region_query` (full): which draws wrote a screen region - grid-sampled
+  pixel histories ranked by passed samples (agent form of circling a spot
+  on the render target). Derived evidence, sampling limits stated.
+- `cbuffer_edit` by variable name: `{name, values}` resolves byte offset
+  and patch type from shader reflection; unknown names list known ones.
+- `visualize_shader` injection is declaration-aware (any GLSL `out vec4`
+  name, insert when never assigned) and handles HLSL struct-field outputs.
+- `frame_graph`: intra-pass resource use reported; `detail=resources`
+  puts resource nodes in the Mermaid graph.
+- `assert_check` gains `pass` kind (exists + min/max draws) for CI.
+
+Tool counts: core 29 / full 57 / expert 59. Tests: 53.
+
 ## 1.1.0 — 2026-12-20
 
 Three mechanisms distilled from Straw1997/renderdocBread (BreadUltra, a

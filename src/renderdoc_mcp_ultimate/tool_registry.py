@@ -167,6 +167,9 @@ def _assert(router, args):
     if "count" in kinds:
         overview = router.call("frame_overview", {"capture_id": cid})
         context["counts"] = overview.get("counts") or {}
+    if "pass" in kinds:
+        context["passes"] = router.call(
+            "list_passes", {"capture_id": cid}).get("passes") or []
     if "clean" in kinds:
         context["debug_messages"] = router.call(
             "debug_messages", {"capture_id": cid}).get("messages") or []
@@ -375,6 +378,7 @@ def _frame_graph(router, args):
 
     edges = {}
     unresolved = []
+    intra = []
     for res in resources:
         rid = res.get("resource_id") or res.get("resourceId")
         if not rid:
@@ -392,6 +396,8 @@ def _frame_graph(router, args):
         for writer in writers:
             for reader in readers:
                 if writer == reader:
+                    intra.append({"pass": writer, "resource_id": rid,
+                                  "resource_name": res.get("name")})
                     continue
                 key = (writer, reader, rid)
                 edges[key] = {"from_pass": writer, "to_pass": reader,
@@ -406,7 +412,13 @@ def _frame_graph(router, args):
         label = e["resource_name"] or e["resource_id"]
         lines.append('    %s -->|"%s"| %s' % (
             _mermaid_id(e["from_pass"]), label, _mermaid_id(e["to_pass"])))
-    return {"passes": passes, "edges": edge_list,
+    if (args.get("detail") or "passes") == "resources":
+        for e in edge_list:
+            lines.append('    %s --> %s["%s"] --> %s' % (
+                _mermaid_id(e["from_pass"]), _mermaid_id(e["resource_id"]),
+                e["resource_name"] or e["resource_id"],
+                _mermaid_id(e["to_pass"])))
+    return {"passes": passes, "edges": edge_list, "intra_pass": intra,
             "mermaid": "\n".join(lines),
             "resources_checked": len(resources),
             "unresolved": unresolved,
@@ -422,6 +434,8 @@ def _mermaid_id(name):
 
 
 _INJECT_PATTERNS = (
+    # HLSL struct field: output.color = ...; / o.target0 = ...;
+    (r"(\b\w+\.(?:[Cc]olor|[Cc]olour|target\w*)\s*=\s*)([^;]+)(;)", "field"),
     # GLSL: outColor = ...;  /  gl_FragColor = ...;
     (r"(\b\w*(?:[Cc]olor|[Cc]olour)\w*\s*=\s*)([^;]+)(;)", "assign"),
     (r"(\bgl_FragColor\s*=\s*)([^;]+)(;)", "assign"),
@@ -430,27 +444,43 @@ _INJECT_PATTERNS = (
 )
 
 
+def _ctor_for(source):
+    return ("float4", "float3") if "float4" in source else ("vec4", "vec3")
+
+
 def _inject_visualization(source, expression):
     """Rewrite the final colour output to show `expression` instead.
 
-    Returns (new_source, pattern_name) or (None, None) when no known output
-    pattern matches; the caller then returns guidance instead of guessing.
+    Declaration-aware first: a GLSL `out vec4 NAME;` (any name) gets its
+    last assignment rewritten, or an assignment inserted before main's
+    closing brace when never assigned. Then generic patterns. Returns
+    (new_source, pattern_name) or (None, None) - never guesses blindly.
     """
     import re
+    ctor, vec = _ctor_for(source)
+    value = "%s(%s(%s), 1.0)" % (ctor, vec, expression)
+    decls = re.findall(r"\bout\s+(?:vec4|float4)\s+(\w+)\s*;", source)
+    for name in decls:
+        assigns = list(re.finditer(r"(\b%s\s*=\s*)([^;]+)(;)" % re.escape(name),
+                                   source))
+        if assigns:
+            m = assigns[-1]
+            return (source[:m.start()] + m.group(1) + value + m.group(3)
+                    + source[m.end():]), "declared_out"
+    if decls:
+        brace = source.rfind("}")
+        if brace > 0:
+            return (source[:brace] + "    %s = %s;\n" % (decls[0], value)
+                    + source[brace:]), "declared_out_insert"
     for pattern, kind in _INJECT_PATTERNS:
         matches = list(re.finditer(pattern, source))
         if not matches:
             continue
         m = matches[-1]
-        if kind == "assign":
-            replacement = "%svec4(vec3(%s), 1.0)%s" % (m.group(1), expression, m.group(3))
-            if "gl_FragColor" in m.group(1):
-                replacement = "%svec4(vec3(%s), 1.0)%s" % (m.group(1), expression, m.group(3))
+        if kind in ("assign", "field"):
+            replacement = "%s%s%s" % (m.group(1), value, m.group(3))
         else:
-            ctor = "float4" if "float4" in m.group(0) else "vec4"
-            vec = "float3" if ctor == "float4" else "vec3"
-            replacement = "%s%s(%s(%s), 1.0)%s" % (
-                m.group(1), ctor, vec, expression, m.group(2))
+            replacement = "%s%s%s" % (m.group(1), value, m.group(2))
         return source[:m.start()] + replacement + source[m.end():], kind
     return None, None
 
@@ -508,6 +538,55 @@ def _visualize_shader(router, args):
     return out
 
 
+
+def _region_query(router, args):
+    """Which draws wrote this screen region? (Bread RT-annotation, agent form)
+
+    Samples pixel_history on a bounded grid over the region and aggregates
+    writing events. Derived: grid sampling can miss thin geometry between
+    samples; increase grid for denser coverage (cap 8x8 histories).
+    """
+    cid = args.get("capture_id")
+    x0, y0 = int(args.get("x") or 0), int(args.get("y") or 0)
+    width = max(1, int(args.get("width") or 1))
+    height = max(1, int(args.get("height") or 1))
+    grid = max(1, min(int(args.get("grid") or 3), 8))
+    writers = {}
+    samples = []
+    for gy in range(grid):
+        for gx in range(grid):
+            x = x0 + (width - 1) * gx // max(1, grid - 1) if grid > 1 else x0
+            y = y0 + (height - 1) * gy // max(1, grid - 1) if grid > 1 else y0
+            history = router.call("pixel_history", {
+                "capture_id": cid, "resource_id": args.get("resource_id"),
+                "resource_name": args.get("resource_name"),
+                "x": x, "y": y, "event_id": args.get("event_id"),
+                "limit": 100})
+            mods = history.get("modifications") or []
+            last = None
+            for mod in mods:
+                event_id = mod.get("eventId", mod.get("event_id"))
+                if event_id is None:
+                    continue
+                entry = writers.setdefault(event_id, {
+                    "event_id": event_id, "samples_hit": 0,
+                    "passed_samples": 0})
+                entry["samples_hit"] += 1
+                if mod.get("passed"):
+                    entry["passed_samples"] += 1
+                    last = event_id
+            samples.append({"x": x, "y": y, "modifications": len(mods),
+                            "last_writer": last})
+    ranked = sorted(writers.values(),
+                    key=lambda w: (-w["passed_samples"], w["event_id"]))
+    return {"region": {"x": x0, "y": y0, "width": width, "height": height},
+            "grid": grid, "samples": samples, "writers": ranked,
+            "evidence": "derived",
+            "note": "Grid-sampled pixel histories; thin geometry between "
+                    "samples can be missed. Follow up with pixel_history "
+                    "at a specific point or debug_shader at a writer event."}
+
+
 TOOLS = [
     Tool("doctor", "Diagnose the environment: RenderDoc install, Python module, "
          "renderdoccmd, live bridge windows, open captures. Start here when "
@@ -562,7 +641,8 @@ TOOLS = [
          "producer->consumer edges, plus a Mermaid flowchart. Derived from "
          "resource usage mapped to marker passes.",
          _obj({**CAP, "kind": _s("textures (default) | buffers | all."),
-               "limit": _i("Max resources to check (default 64, cap 256).")}),
+               "limit": _i("Max resources to check (default 64, cap 256)."),
+               "detail": _s("passes (default) | resources (resource nodes in Mermaid).")}),
          _frame_graph, "core"),
     Tool("get_pass", "One pass with output targets at its first/last event.",
          _obj({**CAP, "name": _s("Pass/marker name substring.")}), _op("get_pass")),
@@ -619,7 +699,7 @@ TOOLS = [
                "stage": _s("Stage (default Pixel)."),
                "slot": _i("Constant block slot index (default 0)."),
                "edits": {"type": "array", "description":
-                         "Typed edits: {name?, offset, type: float|float2|"
+                         "Typed edits: {name} alone resolves offset/type from reflection; or {offset, type: float|float2|"
                          "float3|float4|int*|uint*|bool, values:[...]} or "
                          "{offset, base64}. Offsets are within the bound "
                          "constant block (see cbuffer_contents).",
@@ -672,6 +752,15 @@ TOOLS = [
          "pre/post values, pass/fail reasons.",
          _obj({**CAP, **EVENT, **RES, "x": _i("X."), "y": _i("Y."), **PAGE},
               ["x", "y"]), _op("pixel_history"), "core"),
+    Tool("region_query", "Which draws wrote this screen region? Grid-"
+         "samples pixel_history over the region and ranks writing events "
+         "(agent form of circling a spot on the render target).",
+         _obj({**CAP, **EVENT, **RES,
+               "x": _i("Region left (default 0)."), "y": _i("Region top (default 0)."),
+               "width": _i("Region width px (default 1)."),
+               "height": _i("Region height px (default 1)."),
+               "grid": _i("Samples per axis, 1-8 (default 3).")}),
+         _region_query),
     Tool("debug_shader", "Shader debugging trace: kind=pixel|vertex|thread|mesh_thread. "
          "Returns capped execution states (ContinueDebug paging).",
          _obj({**CAP, **EVENT,
@@ -746,7 +835,7 @@ TOOLS = [
                "event_id_b": _i("Event in B."),
                **RES}, ["capture_id_a", "capture_id_b"]),
          _diff, "core"),
-    Tool("assert_check", "CI assertions against a capture: count, pixel, state, clean "
+    Tool("assert_check", "CI assertions against a capture: count, pixel, state, pass, clean "
          "(no error debug messages). Returns pass/fail with evidence.",
          _obj({**CAP, "assertions": {"type": "array", "items": {"type": "object"},
                                      "description": "Assertion specs, see docs/TOOLS.md."}},

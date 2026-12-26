@@ -1670,6 +1670,71 @@ def _patch_bytes(data, edits):
     return bytes(patched), diff
 
 
+def _find_named_variable(nodes, name, base=0):
+    """Depth-first search reflection variable dicts for `name`.
+
+    Returns (byte_offset, type_hint) or (None, None). Handles both
+    ShaderConstant dicts (byteOffset) and ShaderVariable dicts (members).
+    """
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        offset = node.get("byteOffset")
+        offset = base + int(offset) if offset is not None else base
+        if node.get("name") == name:
+            return offset, node
+        found, hint = _find_named_variable(
+            node.get("members") or node.get("variables") or [], name, offset)
+        if found is not None:
+            return found, hint
+    return None, None
+
+
+def _infer_patch_type(node, values):
+    text = str((node or {}).get("type") or "").lower()
+    rows = int((node or {}).get("rows") or 1)
+    cols = int((node or {}).get("columns") or 1)
+    count = max(1, min(4, len(values or [1])))
+    if "float" in text or "half" in text or "double" in text:
+        base = "float"
+    elif "uint" in text or "bool" in text:
+        base = "uint"
+    elif "int" in text:
+        base = "int"
+    elif rows == 1 and cols > 1:
+        base, count = "float", min(4, cols)
+    else:
+        base = "float"
+    return base if count == 1 else "%s%d" % (base, count)
+
+
+def _resolve_named_edits(edits, block, variables):
+    """Fill offset/type for edits that name a variable instead of offset."""
+    resolved = []
+    for edit in edits or []:
+        edit = dict(edit)
+        if edit.get("offset") is None and edit.get("name"):
+            pools = [(block or {}).get("variables"), variables]
+            offset, node = None, None
+            for pool in pools:
+                offset, node = _find_named_variable(pool, edit["name"])
+                if offset is not None:
+                    break
+            if offset is None:
+                known = [v.get("name") for pool in pools for v in (pool or [])
+                         if isinstance(v, dict) and v.get("name")]
+                raise OpError("not_found",
+                              "No constant variable named %r. Known: %s"
+                              % (edit["name"], known[:32]),
+                              "Pass offset explicitly, or check cbuffer_contents.")
+            edit["offset"] = offset
+            if not edit.get("type") and not edit.get("base64"):
+                edit["type"] = _infer_patch_type(node, edit.get("values"))
+            edit["resolved_from_name"] = True
+        resolved.append(edit)
+    return resolved
+
+
 def op_cbuffer_edit(state, params):
     session = state.session(params)
     rd = state.require_rd()
@@ -1707,7 +1772,9 @@ def op_cbuffer_edit(state, params):
     if not data:
         raise OpError("no_data", "Bound constant buffer returned no bytes at "
                       "offset %d length %d" % (base_offset, length))
-    patched, diff = _patch_bytes(data, params.get("edits") or [])
+    edits = _resolve_named_edits(params.get("edits") or [],
+                                 info.get("block"), info.get("variables"))
+    patched, diff = _patch_bytes(data, edits)
     out = {"mode": mode, "buffer_id": str(buffer_id), "slot": slot,
            "base_offset": base_offset, "size_bytes": len(data), "diff": diff,
            "evidence": "measured"}

@@ -168,6 +168,74 @@ class BreadMechanismsTest(unittest.TestCase):
 
 
 
+class V12IterationTest(unittest.TestCase):
+    """Named cbuffer edits, region_query, injection forms, pass assert."""
+
+    def setUp(self):
+        self.router = BackendRouter(mock=True)
+        self.cid = call(self.router, "open_capture",
+                        {"path": "synthetic.rdc"})["capture_id"]
+
+    def test_cbuffer_edit_by_name(self):
+        import base64 as b64
+        import struct
+        result = call(self.router, "cbuffer_edit", {
+            "capture_id": self.cid, "mode": "preview", "slot": 0,
+            "edits": [{"name": "exposure", "values": [2.5]},
+                      {"name": "sunDir", "values": [0.0, 1.0, 0.0]}]})
+        patched = b64.b64decode(result["patched_base64"])
+        self.assertEqual(struct.unpack_from("<f", patched, 64)[0], 2.5)
+        self.assertEqual(struct.unpack_from("<3f", patched, 80), (0.0, 1.0, 0.0))
+        self.assertEqual([d["offset"] for d in result["diff"]], [64, 80])
+        with self.assertRaises(OpError):
+            call(self.router, "cbuffer_edit", {
+                "capture_id": self.cid, "mode": "preview",
+                "edits": [{"name": "nope", "values": [1.0]}]})
+
+    def test_region_query_ranks_writers(self):
+        result = call(self.router, "region_query", {
+            "capture_id": self.cid, "x": 900, "y": 500,
+            "width": 120, "height": 80, "grid": 3})
+        self.assertEqual(result["evidence"], "derived")
+        self.assertEqual(len(result["samples"]), 9)
+        self.assertEqual(result["writers"][0]["event_id"], 30)
+        self.assertEqual(result["writers"][0]["passed_samples"], 9)
+
+    def test_visualize_declared_out_any_name(self):
+        result = call(self.router, "visualize_shader", {
+            "capture_id": self.cid, "expression": "roughness",
+            "source": "#version 450\nlayout(location=0) out vec4 frag;\n"
+                      "void main() { frag = vec4(1.0); }"})
+        self.assertIn("frag = vec4(vec3(roughness), 1.0)",
+                      result["injected_source"])
+        self.assertEqual(result["pattern"], "declared_out")
+
+    def test_visualize_hlsl_struct_field(self):
+        result = call(self.router, "visualize_shader", {
+            "capture_id": self.cid, "expression": "nDotL",
+            "source": "struct PSOut { float4 color : SV_Target; };\n"
+                      "PSOut main() { PSOut o; o.color = float4(c, 1); "
+                      "return o; }"})
+        self.assertIn("o.color = float4(float3(nDotL), 1.0)",
+                      result["injected_source"])
+
+    def test_frame_graph_intra_and_resource_detail(self):
+        graph = call(self.router, "frame_graph", {
+            "capture_id": self.cid, "detail": "resources"})
+        self.assertIn("intra_pass", graph)
+        self.assertIn("ResourceId", graph["mermaid"])
+
+    def test_assert_pass_kind(self):
+        result = call(self.router, "assert_check", {
+            "capture_id": self.cid,
+            "assertions": [{"kind": "pass", "name": "GBuffer", "min_draws": 2},
+                           {"kind": "pass", "name": "Nope"}]})
+        self.assertFalse(result["passed"])
+        self.assertTrue(result["results"][0]["passed"])
+        self.assertFalse(result["results"][1]["passed"])
+
+
+
 class RegistryTest(unittest.TestCase):
     def test_tool_names_unique_and_schemas_valid(self):
         names = [t.name for t in TOOLS]
