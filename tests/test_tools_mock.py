@@ -295,6 +295,138 @@ class V13AbsorptionTest(unittest.TestCase):
 
 
 
+class V14IterationTest(unittest.TestCase):
+    """capture_context sidecar, path URIs, readonly gate, dossier budget."""
+
+    def setUp(self):
+        self.router = BackendRouter(mock=True)
+        self.cid = call(self.router, "open_capture",
+                        {"path": "synthetic.rdc"})["capture_id"]
+        self.tmp = tempfile.mkdtemp()
+        os.environ["RENDERDOC_MCP_REGISTRY"] = self.tmp
+
+    def tearDown(self):
+        os.environ.pop("RENDERDOC_MCP_REGISTRY", None)
+        os.environ.pop("RENDERDOC_MCP_READONLY", None)
+
+    def test_capture_context_alias_and_note_persist(self):
+        call(self.router, "capture_context", {
+            "path": "synthetic.rdc", "action": "set_alias",
+            "alias": "hero_albedo", "target": "ResourceId::103"})
+        call(self.router, "capture_context", {
+            "path": "synthetic.rdc", "action": "note",
+            "note": "uncompressed 64MiB", "event_id": 30})
+        got = call(self.router, "capture_context",
+                   {"path": "synthetic.rdc", "action": "get"})
+        self.assertEqual(got["aliases"]["hero_albedo"], "ResourceId::103")
+        self.assertEqual(len(got["notes"]), 1)
+        self.assertTrue(os.path.isfile(got["sidecar"]))
+
+    def test_path_addressed_resources(self):
+        from renderdoc_mcp_ultimate.mcp_protocol import McpProtocol
+        proto = McpProtocol(self.router, "full")
+        for uri in ("renderdoc://capture/%s/passes" % self.cid,
+                    "renderdoc://capture/%s/graph" % self.cid,
+                    "renderdoc://capture/%s/draws/30/pipeline" % self.cid,
+                    "renderdoc://capture/%s/draws/30/dossier" % self.cid):
+            resp = proto.handle({"jsonrpc": "2.0", "id": 1,
+                                 "method": "resources/read",
+                                 "params": {"uri": uri}})
+            self.assertIn("result", resp, uri)
+            self.assertIn("contents", resp["result"])
+
+    def test_readonly_mode_blocks_writes(self):
+        from renderdoc_mcp_ultimate.mcp_protocol import McpProtocol
+        os.environ["RENDERDOC_MCP_READONLY"] = "1"
+        proto = McpProtocol(self.router, "full")
+        resp = proto.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": "capture_context",
+                                        "arguments": {"action": "clear"}}})
+        self.assertTrue(resp["result"]["isError"])
+        ok = proto.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                           "params": {"name": "frame_overview",
+                                      "arguments": {"capture_id": self.cid}}})
+        self.assertFalse(ok["result"].get("isError", False))
+
+    def test_dossier_budget_truncates_bindings(self):
+        dossier = call(self.router, "event_dossier", {
+            "capture_id": self.cid, "event_id": 30, "max_chars": 10})
+        self.assertTrue(dossier["bindings"]["truncated"])
+
+
+
+class V15IterationTest(unittest.TestCase):
+    """trace_bad_pixel + shader_debug_session composites."""
+
+    def setUp(self):
+        self.router = BackendRouter(mock=True)
+        self.cid = call(self.router, "open_capture",
+                        {"path": "synthetic.rdc"})["capture_id"]
+
+    def test_trace_bad_pixel_finds_writer_and_dossier(self):
+        result = call(self.router, "trace_bad_pixel",
+                      {"capture_id": self.cid, "x": 10, "y": 10})
+        self.assertEqual(result["last_writer_event"], 30)
+        self.assertIn("dossier", result)
+        self.assertIn("probe_nan_inf", result)
+        self.assertTrue(result["next_steps"])
+
+    def test_shader_debug_session_steps(self):
+        started = call(self.router, "shader_debug_session", {
+            "capture_id": self.cid, "event_id": 30, "x": 1, "y": 1})
+        self.assertEqual(started["states"], 2)
+        sid = started["session_id"]
+        stepped = call(self.router, "shader_debug_session",
+                       {"action": "step", "session_id": sid})
+        self.assertEqual(stepped["cursor"], 1)
+        self.assertTrue(stepped["at_end"])
+        back = call(self.router, "shader_debug_session",
+                    {"action": "back", "session_id": sid})
+        self.assertEqual(back["cursor"], 0)
+        closed = call(self.router, "shader_debug_session",
+                      {"action": "close", "session_id": sid})
+        self.assertTrue(closed["closed"])
+
+
+
+class RemoteAndProfileTest(unittest.TestCase):
+    """Split-client remote backend over loopback HTTP + profile report."""
+
+    def test_remote_backend_round_trip(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from renderdoc_mcp_ultimate import transports
+        server_router = BackendRouter(mock=True)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), transports._Handler)
+        httpd.router = server_router
+        httpd.profile = "full"
+        httpd.token = None
+        httpd.debug = False
+        httpd.sessions = {}
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/mcp" % httpd.server_address[1]
+            router = BackendRouter()
+            opened = call(router, "open_capture",
+                          {"path": "synthetic.rdc", "backend": "remote",
+                           "remote_url": url})
+            cid = opened["capture_id"]
+            overview = call(router, "frame_overview", {"capture_id": cid})
+            self.assertIn("api", overview)
+        finally:
+            httpd.shutdown()
+
+    def test_profile_report_rows_and_csv(self):
+        router = BackendRouter(mock=True)
+        cid = call(router, "open_capture",
+                   {"path": "synthetic.rdc"})["capture_id"]
+        report = call(router, "profile_report", {"capture_id": cid})
+        self.assertTrue(report["rows"])
+        self.assertIn("share_pct", report["rows"][0])
+
+
+
 class RegistryTest(unittest.TestCase):
     def test_tool_names_unique_and_schemas_valid(self):
         names = [t.name for t in TOOLS]

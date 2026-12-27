@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+- Remote split-client backend: `open_capture backend=remote`
+  (`remote_url` or `RENDERDOC_MCP_REMOTE`) forwards ops to another
+  instance's HTTP MCP endpoint — GPU workstation replays, laptop asks.
+- `profile_report` (full): RGP-style per-pass timing table with
+  share-of-frame and optional CSV.
+
+Tool counts: core 31 / full 66 / expert 68. Tests: 66.
+
+## 1.5.0 — 2026-12-27
+
+- `trace_bad_pixel` (full): pixel_history → last writer → dossier →
+  NaN/outlier neighbourhood probe → derived next steps, one call.
+- `shader_debug_session` (full): stepwise cursor over a debug_shader
+  trace (start|step|back|goto|vars|close), states fetched once.
+
+Tool counts: core 31 / full 65 / expert 67. Tests: 64.
+
+## 1.4.0 — 2026-12-27
+
+Deferred mechanisms from the exploration round, landed locally.
+
+- `capture_context` (full): persistent per-capture aliases + notes in a
+  sidecar JSON (Bread parameter aliases / JinxiangW capture context).
+- Path-addressed resources (rdc-cli style):
+  `renderdoc://capture/{id}/passes|graph|worklist` and
+  `.../draws/{event}/pipeline|bindings|dossier`.
+- `RENDERDOC_MCP_READONLY=1` blocks write tools at the protocol layer
+  (RenderEye read-only stance, opt-in).
+- `event_dossier` token budget (`max_chars` drops bindings first).
+- Unity export manifest gains shaders, pass order and import steps.
+
+Tool counts: core 31 / full 63 / expert 65. Tests: 62.
+
 ## 1.3.0 — 2026-12-27
 
 GitHub/X exploration round (see docs/AUDIT.md addendum; X surfaced no

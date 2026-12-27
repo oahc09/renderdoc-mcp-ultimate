@@ -3,7 +3,7 @@
 Generated from the registry in `src/renderdoc_mcp_ultimate/tool_registry.py` —
 the registry is the source of truth; this file is a readable snapshot.
 
-Profiles: **core** 31 tools (default) · **full** 62 · **expert** 64 (adds gated eval + API search).
+Profiles: **core** 31 tools (default) · **full** 66 · **expert** 68 (adds gated eval + API search).
 
 ## core
 
@@ -11,7 +11,7 @@ Profiles: **core** 31 tools (default) · **full** 62 · **expert** 64 (adds gate
 
 One bounded call for an event: action, owning pass, pipeline state and bindings. Prefer over separate calls.
 
-- Arguments: `capture_id`, `event_id`
+- Arguments: `capture_id`, `event_id`, `max_chars`
 - Required: `event_id`
 - Read-only: yes
 
@@ -43,7 +43,7 @@ List live qrenderdoc bridge windows and open capture handles.
 
 Open a .rdc headless (path) or attach to the capture open in qrenderdoc (no path / backend=live). Returns a capture_id handle used by every other tool. Multiple captures can be open for diff.
 
-- Arguments: `path`, `backend`, `window_id`, `capture_id`, `api_validation`, `optimisation`, `fake_markers`
+- Arguments: `path`, `backend`, `remote_url`, `window_id`, `capture_id`, `api_validation`, `optimisation`, `fake_markers`
 - Required: —
 - Read-only: no
 
@@ -281,6 +281,38 @@ Debugging-session workspace: action=create|pin|focus|summary|list|close. Pin evi
 - Required: —
 - Read-only: no
 
+### `capture_context`
+
+Persistent per-capture aliases and notes (sidecar JSON): action=get|set_alias|note|clear. Aliases give resources/parameters readable names across sessions.
+
+- Arguments: `capture_id`, `path`, `action`, `alias`, `target`, `note`, `event_id`
+- Required: —
+- Read-only: no
+
+### `trace_bad_pixel`
+
+One call from a bad pixel to its last writer, that event's dossier, and a NaN/outlier probe of the neighbourhood, with derived next steps.
+
+- Arguments: `capture_id`, `event_id`, `x`, `y`, `resource_id`, `radius`, `max_chars`
+- Required: `x`, `y`
+- Read-only: yes
+
+### `shader_debug_session`
+
+Stepwise cursor over a debug_shader trace: action=start|step|back|goto|vars|close. States are fetched once and stepped server-side.
+
+- Arguments: `capture_id`, `event_id`, `action`, `session_id`, `kind`, `x`, `y`, `count`, `index`, `max_steps`
+- Required: —
+- Read-only: no
+
+### `profile_report`
+
+RGP-style per-pass GPU timing table: pass, draws, duration_ms, share of frame; optional CSV output. Missing timings are reported, never invented.
+
+- Arguments: `capture_id`, `output`
+- Required: —
+- Read-only: no
+
 ### `get_event`
 
 One event in detail, including the structured API call chunk.
@@ -493,7 +525,7 @@ Open and analyze every .rdc in a directory; per-capture counts and findings. Fai
 
 Live qrenderdoc UI control: status, goto_event, view_texture. Requires the bridge extension.
 
-- Arguments: `action`, `event_id`, `resource_id`, `resource_name`, `window_id`
+- Arguments: `action`, `event_id`, `resource_id`, `resource_name`, `remote_url`, `window_id`
 - Required: —
 - Read-only: no
 

@@ -88,12 +88,16 @@ class BackendRouter:
             backend = self.bridge(window_id)
         elif backend_kind in ("headless", "auto"):
             backend = self.worker()
+        elif backend_kind == "remote":
+            from .backends.remote import RemoteBackend
+            backend = RemoteBackend(url=params.pop("remote_url", None))
         elif backend_kind in ("synthetic", "mock"):  # mock = legacy alias
             if self._mock is None:
                 self._mock = SyntheticBackend()
             backend = self._mock
         else:
-            raise OpError("bad_params", "backend must be auto|headless|live|mock")
+            raise OpError("bad_params",
+                          "backend must be auto|headless|live|synthetic|remote")
         result = backend.call("open_capture", params)
         cid = result.get("capture_id")
         if cid:

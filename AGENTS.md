@@ -81,7 +81,7 @@ skills/renderdoc-ultimate/SKILL.md         # agent workflow skill
    ask the registry; do not hand-edit counts).
 4. Add a mock end-to-end test; update `docs/COVERAGE.md` and `CHANGELOG.md`.
 5. Tool counts in README/CHANGELOG must match the registry
-   (core 31 / full 62 / expert 64 at v1.3.0).
+   (core 31 / full 66 / expert 68; version stays 1.5.0 until the user bumps it).
 
 ## Protocol changes
 

@@ -243,7 +243,19 @@ def _export(router, args):
                         "mode=texture/mesh, then map names to Unity assets. "
                         "No fake .unitypackage is produced.",
                 "textures": [r for r in bundle["resources"]["resources"]
-                             if "Texture" in str(r.get("type"))][:200]}
+                             if "Texture" in str(r.get("type"))][:200],
+                "shaders": bundle.get("shaders", {}).get("shaders", [])[:200],
+                "passes": [p.get("name") for p in
+                           bundle.get("passes", {}).get("passes", [])],
+                "import_steps": [
+                    "Export hero textures (mode=texture) and meshes "
+                    "(mode=mesh) at the events that write them.",
+                    "Recreate materials from shader names + cbuffer "
+                    "contents (cbuffer_contents by slot).",
+                    "Rebuild pass order from the passes list; verify "
+                    "against frame_graph edges.",
+                    "Compare with diff_captures after re-capturing the "
+                    "Unity frame."]}
         _write_text(output, json.dumps(bundle, indent=2, default=str))
         return {"saved": output, "mode": mode, "evidence": "measured"}
     raise OpError("bad_params", "mode must be texture|render_target|buffer|mesh|snapshot|bundle|unity")
@@ -604,11 +616,19 @@ def _event_dossier(router, args):
          if p["first_event"] <= event_id <= p["last_event"]), None)
     dossier["pipeline"] = router.call("pipeline_state", {
         "capture_id": cid, "event_id": event_id})
+    budget = int(args.get("max_chars") or 0)
     try:
         dossier["bindings"] = router.call("bindings", {
             "capture_id": cid, "event_id": event_id})
     except OpError as exc:
         dossier["bindings_error"] = exc.code
+    if budget:
+        text = json.dumps(dossier, default=str)
+        if len(text) > budget:
+            dossier["bindings"] = {"truncated": True,
+                                   "note": "bindings dropped to fit "
+                                           "max_chars=%d" % budget}
+            dossier["budget_applied"] = budget
     return dossier
 
 
@@ -786,10 +806,227 @@ def _investigation(router, args):
                   "action must be create|pin|focus|summary|list|close")
 
 
+# -- v1.4: capture context sidecar (aliases/notes that survive sessions) ---
+
+def _context_path(key):
+    import hashlib
+    base = os.environ.get("RENDERDOC_MCP_REGISTRY") or os.path.join(
+        os.path.expanduser("~"), ".renderdoc-mcp-ultimate")
+    digest = hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(base, "context", digest + ".json")
+
+
+def _capture_context(router, args):
+    """Persistent per-capture aliases and notes (sidecar JSON).
+
+    Aliases give resources/parameters readable names across sessions
+    (Bread's parameter-alias mechanism); notes record investigation
+    conclusions next to the capture they belong to.
+    """
+    key = args.get("path") or args.get("capture_id") or "default"
+    path = _context_path(key)
+    context = {"key": key, "aliases": {}, "notes": []}
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                context.update(json.load(fh))
+        except Exception:
+            pass
+    action = (args.get("action") or "get").lower()
+    if action == "get":
+        return dict(context, sidecar=path, evidence="derived")
+    if action == "set_alias":
+        if not args.get("alias") or not args.get("target"):
+            raise OpError("bad_params", "set_alias needs alias and target")
+        context["aliases"][args["alias"]] = args["target"]
+    elif action == "note":
+        if not args.get("note"):
+            raise OpError("bad_params", "note action needs note text")
+        context["notes"].append({"note": args["note"],
+                                  "event_id": args.get("event_id"),
+                                  "at": time.time()})
+    elif action == "clear":
+        context = {"key": key, "aliases": {}, "notes": []}
+    else:
+        raise OpError("bad_params", "action must be get|set_alias|note|clear")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(context, fh, indent=2)
+    return dict(context, sidecar=path, saved=True, evidence="derived")
+
+
+# -- v1.5 composites: bad-pixel trace + stepwise debug session -----------
+
+def _trace_bad_pixel(router, args):
+    """One call from a bad pixel to its writer, state and neighbourhood.
+
+    pixel_history -> last writing event -> event_dossier -> probe the
+    surrounding region for NaN/Inf and local outliers. Evidence stays
+    labelled per section; the verdict is derived, never measured.
+    """
+    cid = args.get("capture_id")
+    x, y = int(args["x"]), int(args["y"])
+    history = router.call("pixel_history", {
+        "capture_id": cid, "x": x, "y": y,
+        "resource_id": args.get("resource_id"),
+        "event_id": args.get("event_id")})
+    mods = history.get("modifications") or []
+    writers = [m for m in mods if isinstance(m, dict)
+               and (m.get("eventId") or m.get("event_id"))]
+    result = {"x": x, "y": y, "history": history,
+              "writers": len(writers), "evidence": "derived"}
+    if writers:
+        last = writers[-1]
+        event_id = last.get("eventId") or last.get("event_id")
+        result["last_writer_event"] = event_id
+        try:
+            result["dossier"] = _event_dossier(
+                router, {"capture_id": cid, "event_id": event_id,
+                         "max_chars": args.get("max_chars")})
+        except OpError as exc:
+            result["dossier_error"] = exc.code
+    radius = int(args.get("radius") or 8)
+    for mode in ("nan_inf", "local_outlier"):
+        try:
+            result["probe_" + mode] = _probe_texture_regions(router, {
+                "capture_id": cid, "resource_id": args.get("resource_id"),
+                "event_id": args.get("event_id"),
+                "x": max(0, x - radius), "y": max(0, y - radius),
+                "width": radius * 2 + 1, "height": radius * 2 + 1,
+                "grid": 17, "mode": mode})
+        except OpError as exc:
+            result["probe_" + mode + "_error"] = exc.code
+    steps = []
+    if writers:
+        steps.append("Inspect last writer event %s bindings/cbuffers "
+                     "(dossier included)." % result["last_writer_event"])
+        steps.append("debug_shader kind=pixel at (%d,%d) on that event "
+                     "to see the computed colour." % (x, y))
+    else:
+        steps.append("No writer recorded: pixel may be cleared, culled, "
+                     "or outside the bound target at this event.")
+    if (result.get("probe_nan_inf") or {}).get("nan_inf_count"):
+        steps.append("NaN/Inf present nearby: check shader math "
+                     "(normalize(0), pow(negative), divide by zero).")
+    result["next_steps"] = steps
+    return result
+
+
+def _shader_debug_session(router, args):
+    """Stepwise cursor over a debug_shader trace (scarletfantasy-style).
+
+    action=start runs debug_shader once and stores states server-side;
+    step/back/goto move the cursor; vars returns the state at cursor.
+    """
+    sessions = getattr(router, "_debug_sessions", None)
+    if sessions is None:
+        sessions = router._debug_sessions = {}
+    action = (args.get("action") or "start").lower()
+    if action == "start":
+        trace = router.call("debug_shader", {
+            k: args.get(k) for k in
+            ("capture_id", "event_id", "kind", "x", "y", "vertex_id",
+             "instance_id", "index", "group", "thread", "max_steps")
+            if args.get(k) is not None})
+        states = trace.get("states") or []
+        sid = "dbg-%d" % (len(sessions) + 1)
+        sessions[sid] = {"states": states, "cursor": 0,
+                         "event_id": trace.get("event_id"),
+                         "truncated": trace.get("truncated")}
+        return {"session_id": sid, "states": len(states), "cursor": 0,
+                "state": states[0] if states else None,
+                "truncated": trace.get("truncated"),
+                "evidence": trace.get("evidence", "measured")}
+    sid = args.get("session_id")
+    session = sessions.get(sid)
+    if session is None:
+        raise OpError("not_found", "Unknown debug session %r" % sid,
+                      "action=start first.")
+    states, cursor = session["states"], session["cursor"]
+    if action == "step":
+        cursor = min(len(states) - 1, cursor + int(args.get("count") or 1))
+    elif action == "back":
+        cursor = max(0, cursor - int(args.get("count") or 1))
+    elif action == "goto":
+        cursor = max(0, min(len(states) - 1, int(args.get("index") or 0)))
+    elif action == "vars":
+        pass
+    elif action == "close":
+        del sessions[sid]
+        return {"session_id": sid, "closed": True}
+    else:
+        raise OpError("bad_params",
+                      "action must be start|step|back|goto|vars|close")
+    session["cursor"] = cursor
+    return {"session_id": sid, "cursor": cursor, "states": len(states),
+            "state": states[cursor] if states else None,
+            "at_end": cursor >= len(states) - 1, "evidence": "derived"}
+
+
+# -- profile report (RGP-style per-pass timing table) ---------------------
+
+def _profile_report(router, args):
+    """Per-pass GPU timing table with share-of-frame, RGP-style.
+
+    Rows: pass, draws, duration_ms (when timings exist), share_pct.
+    Optionally writes CSV. Durations are measured when the backend
+    provides them; missing timings are reported, never invented.
+    """
+    cid = args.get("capture_id")
+    passes = router.call("list_passes", {"capture_id": cid}).get("passes") or []
+    timings = {}
+    try:
+        timing = router.call("action_timings", {"capture_id": cid})
+        for row in timing.get("timings") or timing.get("events") or []:
+            if isinstance(row, dict) and row.get("event_id") is not None:
+                timings[row["event_id"]] = (row.get("duration") or 0) * 1000 or row.get("duration_ms")
+    except OpError:
+        pass
+    rows, total = [], 0.0
+    for p in passes:
+        duration = None
+        for key in ("duration_ms", "ms"):
+            if p.get(key) is not None:
+                duration = float(p[key])
+        if duration is None and timings:
+            span = [timings[e] for e in range(p.get("first_event") or 0,
+                                              (p.get("last_event") or 0) + 1)
+                    if timings.get(e) is not None]
+            duration = sum(span) if span else None
+        if duration is not None:
+            total += duration
+        rows.append({"pass": p.get("name"), "draws": p.get("draw_count"),
+                     "first_event": p.get("first_event"),
+                     "last_event": p.get("last_event"),
+                     "duration_ms": duration})
+    for row in rows:
+        row["share_pct"] = (round(100.0 * row["duration_ms"] / total, 2)
+                            if row["duration_ms"] is not None and total else None)
+    rows.sort(key=lambda r: -(r["duration_ms"] or 0))
+    result = {"rows": rows, "total_ms": round(total, 4) if total else None,
+              "timings_available": bool(total),
+              "evidence": "measured" if total else "derived",
+              "note": None if total else
+              "No GPU durations from backend; run action_timings on a "
+              "real capture first."}
+    if args.get("output"):
+        output = router.check_path(args["output"], write=True)
+        lines = ["pass,draws,first_event,last_event,duration_ms,share_pct"]
+        for row in rows:
+            lines.append(",".join(str(row[k]) for k in
+                                  ("pass", "draws", "first_event",
+                                   "last_event", "duration_ms", "share_pct")))
+        _write_text(output, "\n".join(lines) + "\n")
+        result["saved_csv"] = output
+    return result
+
+
 TOOLS = [
     Tool("event_dossier", "One bounded call for an event: action, owning "
          "pass, pipeline state and bindings. Prefer over separate calls.",
-         _obj({**CAP, **EVENT}, ["event_id"]), _event_dossier, "core"),
+         _obj({**CAP, **EVENT,
+               "max_chars": _i("Token budget: drop bindings beyond this size.")},
+              ["event_id"]), _event_dossier, "core"),
     Tool("analysis_worklist", "Ranked next investigation steps from "
          "overview + diagnostics (focus=performance|correctness). "
          "Heuristic starting point, verify with measured tools.",
@@ -824,6 +1061,41 @@ TOOLS = [
                "event_id": _i("Related event (pin)."),
                "resource_id": _s("Related resource (pin).")}),
          _investigation, "full", read_only=False),
+    Tool("capture_context", "Persistent per-capture aliases and notes "
+         "(sidecar JSON): action=get|set_alias|note|clear. Aliases give "
+         "resources/parameters readable names across sessions.",
+         _obj({**CAP, "path": _s("Capture path key (stable across sessions)."),
+               "action": _s("get (default)|set_alias|note|clear."),
+               "alias": _s("Alias name (set_alias)."),
+               "target": _s("What the alias refers to (set_alias)."),
+               "note": _s("Note text (note)."),
+               "event_id": _i("Related event (note).")}),
+         _capture_context, "full", read_only=False),
+    Tool("trace_bad_pixel", "One call from a bad pixel to its last writer, "
+         "that event's dossier, and a NaN/outlier probe of the neighbourhood, "
+         "with derived next steps.",
+         _obj({**CAP, **EVENT, "x": _i("Pixel X."), "y": _i("Pixel Y."),
+               "resource_id": _s("Target resource (default: current RT)."),
+               "radius": _i("Probe radius px (default 8)."),
+               "max_chars": _i("Dossier token budget.")}, ["x", "y"]),
+         _trace_bad_pixel, "full"),
+    Tool("shader_debug_session", "Stepwise cursor over a debug_shader trace: "
+         "action=start|step|back|goto|vars|close. States are fetched once "
+         "and stepped server-side.",
+         _obj({**CAP, **EVENT,
+               "action": _s("start (default)|step|back|goto|vars|close."),
+               "session_id": _s("Session from start."),
+               "kind": _s("pixel|vertex|thread|mesh_thread (start)."),
+               "x": _i("Pixel X (start)."), "y": _i("Pixel Y (start)."),
+               "count": _i("Steps to move (step/back)."),
+               "index": _i("State index (goto)."),
+               "max_steps": _i("Cap states fetched at start.")}),
+         _shader_debug_session, "full", read_only=False),
+    Tool("profile_report", "RGP-style per-pass GPU timing table: pass, draws, "
+         "duration_ms, share of frame; optional CSV output. Missing timings "
+         "are reported, never invented.",
+         _obj({**CAP, "output": _s("Optional CSV output path.")}),
+         _profile_report, "full", read_only=False),
     Tool("doctor", "Diagnose the environment: RenderDoc install, Python module, "
          "renderdoccmd, live bridge windows, open captures. Start here when "
          "anything fails.", _obj({}), _doctor, "core"),
@@ -833,7 +1105,9 @@ TOOLS = [
          "in qrenderdoc (no path / backend=live). Returns a capture_id handle used "
          "by every other tool. Multiple captures can be open for diff.",
          _obj({"path": _s("Path to .rdc file. Omit to attach live."),
-               "backend": {"type": "string", "enum": ["auto", "headless", "live", "synthetic"]},
+               "backend": {"type": "string", "enum": ["auto", "headless", "live", "synthetic", "remote"]},
+               "remote_url": _s("Remote replay server URL (backend=remote; "
+                              "or env RENDERDOC_MCP_REMOTE)."),
                "window_id": _i("Live window id when several qrenderdoc windows are open."),
                "capture_id": _s("Optional explicit handle name."),
                "api_validation": _b("Replay with API validation (debug messages)."),
@@ -1124,6 +1398,8 @@ TOOLS = [
          _obj({"action": {"type": "string",
                           "enum": ["status", "goto_event", "view_texture"]},
                "event_id": _i("Event to jump to."), **RES,
+               "remote_url": _s("Remote replay server URL (backend=remote; "
+                              "or env RENDERDOC_MCP_REMOTE)."),
                "window_id": _i("Live window id.")}),
          _live_ui, "full", read_only=False),
     Tool("replay_control", "Replay housekeeping: status (fatal error), clear_cache, "

@@ -230,6 +230,12 @@ class McpProtocol:
                           "Tool %s needs profile %s (server profile: %s)"
                           % (name, tool.profile, self.profile),
                           "Restart with --profile %s" % tool.profile)
+        import os as _os
+        if _os.environ.get("RENDERDOC_MCP_READONLY") and not tool.read_only:
+            raise OpError("read_only_mode",
+                          "Server is in read-only mode "
+                          "(RENDERDOC_MCP_READONLY); %s is a write tool" % name,
+                          "Restart without the env var to allow writes.")
         result = tool.handler(self.router, arguments)
         if not isinstance(result, dict):
             result = {"result": result}
@@ -267,11 +273,39 @@ class McpProtocol:
             data = {"live_windows": public_instances(),
                     "open_captures": sorted(self.router.backends)}
         elif uri.startswith("renderdoc://capture/"):
-            parts = uri.split("/")
-            cid = parts[3] if len(parts) > 3 else ""
-            kind = parts[4] if len(parts) > 4 else "summary"
-            op = "frame_overview" if kind == "overview" else "capture_status"
-            data = self.router.call(op, {"capture_id": cid})
+            parts = [p for p in uri.split("/") if p]
+            # renderdoc://capture/{cid}[/overview|/passes|/graph|/worklist
+            #                          |/draws/{event}/pipeline|bindings]
+            cid = parts[2] if len(parts) > 2 else ""
+            rest = parts[3:]
+            if not rest or rest == ["summary"]:
+                data = self.router.call("capture_status", {"capture_id": cid})
+            elif rest == ["overview"]:
+                data = self.router.call("frame_overview", {"capture_id": cid})
+            elif rest == ["passes"]:
+                data = self.router.call("list_passes", {"capture_id": cid})
+            elif rest == ["graph"]:
+                from .tool_registry import tool_by_name as _tbn
+                data = _tbn("frame_graph").handler(
+                    self.router, {"capture_id": cid})
+            elif rest == ["worklist"]:
+                from .tool_registry import tool_by_name as _tbn
+                data = _tbn("analysis_worklist").handler(
+                    self.router, {"capture_id": cid})
+            elif len(rest) == 3 and rest[0] == "draws" and rest[2] in (
+                    "pipeline", "bindings", "dossier"):
+                event_id = int(rest[1])
+                if rest[2] == "dossier":
+                    from .tool_registry import tool_by_name as _tbn
+                    data = _tbn("event_dossier").handler(
+                        self.router, {"capture_id": cid, "event_id": event_id})
+                else:
+                    op = ("pipeline_state" if rest[2] == "pipeline"
+                          else "bindings")
+                    data = self.router.call(op, {"capture_id": cid,
+                                                 "event_id": event_id})
+            else:
+                raise OpError("not_found", "Unknown resource path %r" % uri)
         else:
             raise OpError("not_found", "Unknown resource %r" % uri)
         return {"contents": [{"uri": uri, "mimeType": "application/json",
