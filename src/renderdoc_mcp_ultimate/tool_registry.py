@@ -4,10 +4,11 @@ import glob
 import json
 import os
 import time
+import uuid
 
 from . import diagnostics
 from .backends.live_bridge import public_instances
-from .renderdoc_ops import OpError
+from .renderdoc_ops import OpError, _paginate
 
 
 def _obj(properties, required=None):
@@ -150,7 +151,8 @@ def _diff(router, args):
         pb = router.call("pipeline_state", {"capture_id": b_id, "event_id": event_b})
         return {"a": pa, "b": pb,
                 "shaders_equal": pa.get("shaders") == pb.get("shaders"),
-                "evidence": "measured"}
+                "evidence": "synthetic" if "synthetic" in (pa.get("evidence"), pb.get("evidence"))
+                else "derived"}
     if mode == "resources":
         ra = router.call("list_resources", {"capture_id": a_id, "limit": 1000})["resources"]
         rb = router.call("list_resources", {"capture_id": b_id, "limit": 1000})["resources"]
@@ -169,7 +171,8 @@ def _diff(router, args):
         return {"a": stats["a"], "b": stats["b"],
                 "minmax_equal": stats["a"].get("min") == stats["b"].get("min")
                 and stats["a"].get("max") == stats["b"].get("max"),
-                "evidence": "measured"}
+                "evidence": "synthetic" if any(s.get("evidence") == "synthetic"
+                                                for s in stats.values()) else "derived"}
     raise OpError("bad_params", "mode must be summary|draws|pipeline|resources|framebuffer")
 
 
@@ -178,18 +181,26 @@ def _assert(router, args):
     spec = args.get("assertions") or []
     context = {"counts": {}, "pixels": {}, "debug_messages": [], "state": {}}
     kinds = {item.get("kind") for item in spec}
+
+    sources = set()
+
+    def query(op, params):
+        result = router.call(op, params)
+        sources.add(result.get("evidence"))
+        return result
+
     if "count" in kinds:
-        overview = router.call("frame_overview", {"capture_id": cid})
+        overview = query("frame_overview", {"capture_id": cid})
         context["counts"] = overview.get("counts") or {}
     if "pass" in kinds:
-        context["passes"] = router.call(
+        context["passes"] = query(
             "list_passes", {"capture_id": cid}).get("passes") or []
     if "clean" in kinds:
-        context["debug_messages"] = router.call(
+        context["debug_messages"] = query(
             "debug_messages", {"capture_id": cid}).get("messages") or []
     for item in spec:
         if item.get("kind") == "pixel":
-            picked = router.call("pick_pixel", {
+            picked = query("pick_pixel", {
                 "capture_id": cid, "resource_id": item.get("resource_id"),
                 "resource_name": item.get("resource_name"),
                 "x": item["x"], "y": item["y"], "event_id": item.get("event_id")})
@@ -199,13 +210,18 @@ def _assert(router, args):
                     context["pixels"][item.get("id")] = list(value[key])
                     break
         if item.get("kind") == "state":
-            state = router.call("pipeline_state", {
+            state = query("pipeline_state", {
                 "capture_id": cid, "event_id": item.get("event_id")})
             node = state
             for part in str(item.get("path") or "").split("."):
                 node = node.get(part) if isinstance(node, dict) else None
             context["state"][item.get("path")] = node
-    return diagnostics.run_assertions(spec, context)
+    verdict = diagnostics.run_assertions(spec, context)
+    if "synthetic" in sources:
+        verdict["evidence"] = "synthetic"
+    elif sources != {"measured"}:
+        verdict["evidence"] = "derived"
+    return verdict
 
 
 def _export(router, args):
@@ -227,7 +243,8 @@ def _export(router, args):
             "max_bytes": 64 * 1024 * 1024})
         data = base64.b64decode((result.get("data") or {}).get("base64") or "")
         _write_bytes(output, data)
-        return {"saved": output, "size_bytes": len(data), "evidence": "measured"}
+        return {"saved": output, "size_bytes": len(data),
+                "evidence": result.get("evidence", "derived")}
     if mode == "mesh":
         result = router.call("post_vs", {
             "capture_id": cid, "event_id": args.get("event_id"),
@@ -236,7 +253,7 @@ def _export(router, args):
         _write_text(output, json.dumps(result, indent=2))
         return {"saved": output, "format": result.get("format"),
                 "note": "Post-VS mesh format + raw vertex/index data (base64) as JSON.",
-                "evidence": "measured"}
+                "evidence": result.get("evidence", "derived")}
     if mode in ("snapshot", "bundle", "unity"):
         overview = router.call("frame_overview", {"capture_id": cid})
         bundle = {"overview": overview,
@@ -271,7 +288,7 @@ def _export(router, args):
                     "Compare with diff_captures after re-capturing the "
                     "Unity frame."]}
         _write_text(output, json.dumps(bundle, indent=2, default=str))
-        return {"saved": output, "mode": mode, "evidence": "measured"}
+        return {"saved": output, "mode": mode, "evidence": overview.get("evidence", "derived")}
     raise OpError("bad_params", "mode must be texture|render_target|buffer|mesh|snapshot|bundle|unity")
 
 
@@ -565,6 +582,35 @@ def _visualize_shader(router, args):
 
 
 
+def _pages(router, op, params, first):
+    page = first
+    offset = 0
+    while True:
+        yield page
+        meta = page.get("page") or {}
+        if not meta.get("has_more"):
+            break
+        if meta.get("offset") != offset or not meta.get("returned"):
+            raise OpError("invalid_page", "No pagination progress for %s" % op)
+        offset += meta["returned"]
+        page = router.call(op, dict(params, offset=offset, limit=1000))
+
+
+def _pixel_writers(router, args, x, y):
+    params = {k: args.get(k) for k in
+              ("capture_id", "resource_id", "resource_name", "event_id")}
+    params.update(x=x, y=y, limit=100)
+    history = router.call("pixel_history", params)
+    writers = []
+    for page in _pages(router, "pixel_history", params, history):
+        for mod in page.get("modifications") or []:
+            if isinstance(mod, dict) and mod.get("passed") is True:
+                event = mod.get("eventId", mod.get("event_id"))
+                if event is not None:
+                    writers.append(event)
+    return history, writers
+
+
 def _region_query(router, args):
     """Which draws wrote this screen region? (Bread RT-annotation, agent form)
 
@@ -572,7 +618,6 @@ def _region_query(router, args):
     writing events. Derived: grid sampling can miss thin geometry between
     samples; increase grid for denser coverage (cap 8x8 histories).
     """
-    cid = args.get("capture_id")
     x0, y0 = int(args.get("x") or 0), int(args.get("y") or 0)
     width = max(1, int(args.get("width") or 1))
     height = max(1, int(args.get("height") or 1))
@@ -583,26 +628,16 @@ def _region_query(router, args):
         for gx in range(grid):
             x = x0 + (width - 1) * gx // max(1, grid - 1) if grid > 1 else x0
             y = y0 + (height - 1) * gy // max(1, grid - 1) if grid > 1 else y0
-            history = router.call("pixel_history", {
-                "capture_id": cid, "resource_id": args.get("resource_id"),
-                "resource_name": args.get("resource_name"),
-                "x": x, "y": y, "event_id": args.get("event_id"),
-                "limit": 100})
-            mods = history.get("modifications") or []
-            last = None
-            for mod in mods:
-                event_id = mod.get("eventId", mod.get("event_id"))
-                if event_id is None:
-                    continue
+            history, events = _pixel_writers(router, args, x, y)
+            for event_id in set(events):
                 entry = writers.setdefault(event_id, {
                     "event_id": event_id, "samples_hit": 0,
                     "passed_samples": 0})
                 entry["samples_hit"] += 1
-                if mod.get("passed"):
-                    entry["passed_samples"] += 1
-                    last = event_id
-            samples.append({"x": x, "y": y, "modifications": len(mods),
-                            "last_writer": last})
+                entry["passed_samples"] += 1
+            count = (history.get("page") or {}).get("total", len(history["modifications"]))
+            samples.append({"x": x, "y": y, "modifications": count,
+                            "last_writer": events[-1] if events else None})
     ranked = sorted(writers.values(),
                     key=lambda w: (-w["passed_samples"], w["event_id"]))
     return {"region": {"x": x0, "y": y0, "width": width, "height": height},
@@ -621,10 +656,11 @@ def _event_dossier(router, args):
     cid, event_id = args.get("capture_id"), args.get("event_id")
     if event_id is None:
         raise OpError("bad_params", "event_id is required")
-    dossier = {"event_id": event_id, "evidence": "measured"}
+    dossier = {"event_id": event_id}
     dossier["event"] = router.call("get_event", {
         "capture_id": cid, "event_id": event_id})
     passes = router.call("list_passes", {"capture_id": cid})["passes"]
+    dossier["evidence"] = dossier["event"].get("evidence", "derived")
     dossier["pass"] = next(
         (p for p in passes
          if p["first_event"] <= event_id <= p["last_event"]), None)
@@ -673,7 +709,7 @@ def _analysis_worklist(router, args):
                       "resource_id": tex.get("resource_id"),
                       "name": tex.get("name"), "bytes": tex.get("bytes"),
                       "next": "texture_stats + resource_usage",
-                      "evidence": "measured"})
+                      "evidence": overview.get("evidence", "derived")})
     order = {"high": 0, "medium": 1, "low": 2}
     items.sort(key=lambda i: order.get(str(i.get("severity")).lower(), 1))
     return {"focus": focus, "worklist": items[:limit],
@@ -689,7 +725,7 @@ def _probe_texture_regions(router, args):
     width = max(1, min(int(args.get("width") or 64), 64))
     height = max(1, min(int(args.get("height") or 64), 64))
     mode = (args.get("channel_mode") or "luma").lower()
-    threshold = float(args.get("threshold") or 0.5)
+    threshold = float(args.get("threshold", 0.5))
     region = router.call("sample_region", {
         "capture_id": cid, "resource_id": args.get("resource_id"),
         "resource_name": args.get("resource_name"),
@@ -710,7 +746,7 @@ def _probe_texture_regions(router, args):
             vals.append(comps)
         values.append(vals)
     hits = []
-    flat = [c for row in values for px in row for c in px[:3]]
+    flat = [c for row in values for px in row for c in px[:3] if math.isfinite(c)]
     mean = sum(flat) / len(flat) if flat else 0.0
     for y, row in enumerate(values):
         for x, comps in enumerate(row):
@@ -727,7 +763,7 @@ def _probe_texture_regions(router, args):
                 score = comps[3]
             elif mode == "nan_inf" and any(
                     math.isnan(c) or math.isinf(c) for c in comps):
-                score = float("inf")
+                score = 1.0
             elif mode == "local_outlier" and abs(luma - mean) > threshold:
                 score = abs(luma - mean)
             elif mode == "gradient" and x + 1 < len(row) and row[x + 1]:
@@ -735,16 +771,17 @@ def _probe_texture_regions(router, args):
                 grad = max(abs(a - b) for a, b in zip(rgb, nxt))
                 if grad > threshold:
                     score = grad
-            if score is not None:
+            if score is not None and math.isfinite(score):
+                comps = [c if math.isfinite(c) else str(c) for c in comps]
                 hits.append({"x": int(args.get("x") or 0) + x,
                              "y": int(args.get("y") or 0) + y,
                              "value": comps, "score": score})
-    hits.sort(key=lambda h: -h["score"] if h["score"] != float("inf") else 0)
+    hits.sort(key=lambda h: -h["score"])
     return {"channel_mode": mode, "threshold": threshold,
             "region": {"x": int(args.get("x") or 0), "y": int(args.get("y") or 0),
                        "width": width, "height": height},
             "mean_rgb": mean, "hits": hits[:100], "total_hits": len(hits),
-            "evidence": "measured",
+            "evidence": region.get("evidence", "derived"),
             "note": "Sampled via PickPixel grid; follow up hits with "
                     "pixel_history / region_query."}
 
@@ -771,7 +808,7 @@ def _compare_events(router, args):
 
     walk("", state_a, state_b)
     return {"event_id_a": a_id, "event_id_b": b_id, "diffs": diffs[:200],
-            "total_diffs": len(diffs), "evidence": "measured"}
+            "total_diffs": len(diffs), "evidence": state_a.get("evidence", "derived")}
 
 
 def _investigation(router, args):
@@ -791,6 +828,8 @@ def _investigation(router, args):
                          "capture_id": args.get("capture_id"),
                          "focus": args.get("focus"), "evidence": []}
         return {"created": inv_id, "evidence": "derived"}
+    if action == "list":
+        return {"investigations": sorted(store), "evidence": "derived"}
     inv = store.get(inv_id)
     if inv is None:
         raise OpError("not_found", "No investigation %r; action=create first"
@@ -811,11 +850,10 @@ def _investigation(router, args):
     if action == "close":
         del store[inv_id]
         return {"closed": inv_id, "evidence": "derived"}
-    if action == "list":
-        return {"investigations": sorted(store), "evidence": "derived"}
     if action == "summary":
-        return dict(inv, evidence_count=len(inv["evidence"]),
-                    evidence="derived")
+        entries, page = _paginate(inv["evidence"], args)
+        return dict(inv, evidence_count=page["total"], entries=entries,
+                    page=page, evidence="derived")
     raise OpError("bad_params",
                   "action must be create|pin|focus|summary|list|close")
 
@@ -880,18 +918,11 @@ def _trace_bad_pixel(router, args):
     """
     cid = args.get("capture_id")
     x, y = int(args["x"]), int(args["y"])
-    history = router.call("pixel_history", {
-        "capture_id": cid, "x": x, "y": y,
-        "resource_id": args.get("resource_id"),
-        "event_id": args.get("event_id")})
-    mods = history.get("modifications") or []
-    writers = [m for m in mods if isinstance(m, dict)
-               and (m.get("eventId") or m.get("event_id"))]
+    history, writers = _pixel_writers(router, args, x, y)
     result = {"x": x, "y": y, "history": history,
               "writers": len(writers), "evidence": "derived"}
     if writers:
-        last = writers[-1]
-        event_id = last.get("eventId") or last.get("event_id")
+        event_id = writers[-1]
         result["last_writer_event"] = event_id
         try:
             result["dossier"] = _event_dossier(
@@ -904,10 +935,11 @@ def _trace_bad_pixel(router, args):
         try:
             result["probe_" + mode] = _probe_texture_regions(router, {
                 "capture_id": cid, "resource_id": args.get("resource_id"),
+                "resource_name": args.get("resource_name"),
                 "event_id": args.get("event_id"),
                 "x": max(0, x - radius), "y": max(0, y - radius),
                 "width": radius * 2 + 1, "height": radius * 2 + 1,
-                "grid": 17, "mode": mode})
+                "channel_mode": mode})
         except OpError as exc:
             result["probe_" + mode + "_error"] = exc.code
     steps = []
@@ -919,7 +951,7 @@ def _trace_bad_pixel(router, args):
     else:
         steps.append("No writer recorded: pixel may be cleared, culled, "
                      "or outside the bound target at this event.")
-    if (result.get("probe_nan_inf") or {}).get("nan_inf_count"):
+    if (result.get("probe_nan_inf") or {}).get("total_hits"):
         steps.append("NaN/Inf present nearby: check shader math "
                      "(normalize(0), pow(negative), divide by zero).")
     result["next_steps"] = steps
@@ -943,7 +975,7 @@ def _shader_debug_session(router, args):
              "instance_id", "index", "group", "thread", "max_steps")
             if args.get(k) is not None})
         states = trace.get("states") or []
-        sid = "dbg-%d" % (len(sessions) + 1)
+        sid = "dbg-" + uuid.uuid4().hex
         sessions[sid] = {"states": states, "cursor": 0,
                          "event_id": trace.get("event_id"),
                          "truncated": trace.get("truncated")}
@@ -987,42 +1019,47 @@ def _profile_report(router, args):
     provides them; missing timings are reported, never invented.
     """
     cid = args.get("capture_id")
-    passes = router.call("list_passes", {"capture_id": cid}).get("passes") or []
-    timings = {}
+    listing = router.call("list_passes", {"capture_id": cid})
+    timings, pass_ms = {}, {}
+    evidence = listing.get("evidence")
+    params = {"capture_id": cid, "by_pass": True, "limit": 1000}
     try:
-        timing = router.call("action_timings", {"capture_id": cid})
-        for row in timing.get("timings") or timing.get("events") or []:
-            if isinstance(row, dict) and row.get("event_id") is not None:
-                timings[row["event_id"]] = (row.get("duration") or 0) * 1000 or row.get("duration_ms")
+        timing = router.call("action_timings", params)
+        pass_ms = timing.get("pass_ms") or {}
+        evidence = timing.get("evidence", evidence)
+        # Older bridges return event pages.
+        for page in _pages(router, "action_timings", params, timing):
+            for row in page.get("timings") or page.get("events") or []:
+                ms = row.get("duration_ms")
+                if row.get("duration") is not None:
+                    ms = row["duration"] * 1000
+                if ms is not None and row.get("event_id") is not None:
+                    timings[row["event_id"]] = ms
     except OpError:
-        pass
-    rows, total = [], 0.0
-    for p in passes:
-        duration = None
-        for key in ("duration_ms", "ms"):
-            if p.get(key) is not None:
-                duration = float(p[key])
+        timings.clear()  # Never publish partial totals after a failed page.
+    rows = []
+    for p in listing.get("passes") or []:
+        duration = pass_ms.get(p.get("name"))
+        if duration is None:
+            duration = p.get("duration_ms", p.get("ms"))
         if duration is None and timings:
-            span = [timings[e] for e in range(p.get("first_event") or 0,
-                                              (p.get("last_event") or 0) + 1)
-                    if timings.get(e) is not None]
+            span = [ms for event, ms in timings.items()
+                    if p["first_event"] <= event <= p["last_event"]]
             duration = sum(span) if span else None
-        if duration is not None:
-            total += duration
-        rows.append({"pass": p.get("name"), "draws": p.get("draw_count"),
+        rows.append({"pass": p.get("name"), "draws": p.get("draws", p.get("draw_count")),
                      "first_event": p.get("first_event"),
                      "last_event": p.get("last_event"),
                      "duration_ms": duration})
+    durations = [r["duration_ms"] for r in rows if r["duration_ms"] is not None]
+    total = sum(durations)
     for row in rows:
         row["share_pct"] = (round(100.0 * row["duration_ms"] / total, 2)
                             if row["duration_ms"] is not None and total else None)
     rows.sort(key=lambda r: -(r["duration_ms"] or 0))
-    result = {"rows": rows, "total_ms": round(total, 4) if total else None,
-              "timings_available": bool(total),
-              "evidence": "measured" if total else "derived",
-              "note": None if total else
-              "No GPU durations from backend; run action_timings on a "
-              "real capture first."}
+    result = {"rows": rows, "total_ms": round(total, 4) if durations else None,
+              "timings_available": bool(durations),
+              "evidence": evidence if durations and evidence else "derived",
+              "note": None if durations else "No GPU durations from backend."}
     if args.get("output"):
         output = router.check_path(args["output"], write=True)
         lines = ["pass,draws,first_event,last_event,duration_ms,share_pct"]
@@ -1067,7 +1104,7 @@ TOOLS = [
     Tool("investigation", "Debugging-session workspace: action=create|pin|"
          "focus|summary|list|close. Pin evidence notes as you go, "
          "summarize the case later.",
-         _obj({**CAP, "action": _s("create|pin|focus|summary|list|close."),
+         _obj({**CAP, **PAGE, "action": _s("create|pin|focus|summary|list|close."),
                "investigation_id": _s("Workspace id (default 'default')."),
                "title": _s("Title (create)."), "focus": _s("Focus note."),
                "tool": _s("Tool that produced the evidence (pin)."),
@@ -1310,7 +1347,8 @@ TOOLS = [
                             "description": "Counter names to fetch (default all)."}}),
          _op("counters"), "core"),
     Tool("action_timings", "Per-event GPU duration (EventGPUDuration), slowest first.",
-         _obj({**CAP, **PAGE}), _op("action_timings")),
+         _obj({**CAP, **PAGE, "by_pass": _b("Sum milliseconds per pass in one replay.")}),
+         _op("action_timings")),
     Tool("analyze", "Derived diagnostics with evidence labels: performance, draws, "
          "vram, mobile, state_changes, timings. Heuristics say so.",
          _obj({**CAP, "checks": {"type": "array", "items": {"type": "string"}}}),

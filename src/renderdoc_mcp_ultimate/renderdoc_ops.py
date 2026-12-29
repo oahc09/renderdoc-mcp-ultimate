@@ -944,7 +944,7 @@ def op_search_shaders(state, params):
     return {"hits": hits, "checked_shaders": checked, "evidence": "measured"}
 
 
-def op_cbuffer(state, params):
+def op_cbuffer(state, params, reflection=None):
     session = state.session(params)
     _set_event(state, session, params.get("event_id"))
     rd = state.require_rd()
@@ -961,6 +961,8 @@ def op_cbuffer(state, params):
     if slot < 0 or slot >= len(blocks):
         raise OpError("bad_params", "slot %d out of range (0..%d)" % (slot, len(blocks) - 1))
     block = blocks[slot]
+    if reflection is not None:
+        reflection.extend(getattr(block, "variables", []) or [])
     buffer_id = None
     offset = int(params.get("offset") or 0)
     length = int(params.get("length") or 0)
@@ -1210,7 +1212,13 @@ def op_pixel_history(state, params):
     history = session.controller.PixelHistory(
         rid, int(params["x"]), int(params["y"]), _subresource(rd, params),
         _enum_by_name(rd, "CompType", params.get("type_cast") or "Typeless"))
-    items = [to_jsonable(h, max_items=64) for h in history]
+    items = []
+    for h in history:
+        item = to_jsonable(h, max_items=64)
+        # Passed() is a method, omitted by the generic attribute serializer.
+        if callable(getattr(h, "Passed", None)):
+            item["passed"] = bool(h.Passed())
+        items.append(item)
     page, meta = _paginate(items, params, default_limit=100)
     return {"resource_id": str(rid), "x": int(params["x"]), "y": int(params["y"]),
             "modifications": page, "page": meta, "evidence": "measured"}
@@ -1362,6 +1370,15 @@ def op_action_timings(state, params):
         if action:
             t["name"] = action["name"]
             t["marker_path"] = action["marker_path"]
+    if params.get("by_pass"):
+        # Aggregate one counter snapshot before paging. Re-fetching counters
+        # for each sorted page would combine different replay measurements.
+        totals = {}
+        for t in timings:
+            if t["duration"] is not None and "marker_path" in t:
+                name = (t["marker_path"] or ["(frame)"])[0]
+                totals[name] = totals.get(name, 0.0) + t["duration"] * 1000
+        return {"pass_ms": totals, "evidence": "measured"}
     timings.sort(key=lambda t: -(t["duration"] or 0))
     page, meta = _paginate(timings, params, default_limit=50)
     return {"timings": page, "page": meta, "unit": "counter-defined (usually seconds)",
@@ -1671,20 +1688,25 @@ def _patch_bytes(data, edits):
 
 
 def _find_named_variable(nodes, name, base=0):
-    """Depth-first search reflection variable dicts for `name`.
-
-    Returns (byte_offset, type_hint) or (None, None). Handles both
-    ShaderConstant dicts (byteOffset) and ShaderVariable dicts (members).
-    """
+    """Resolve relative offsets only through a complete reflection chain."""
     for node in nodes or []:
         if not isinstance(node, dict):
-            continue
+            # Native ShaderConstant objects can serialize to only their name.
+            typ = getattr(node, "type", None)
+            node = {"name": getattr(node, "name", None),
+                    "byteOffset": getattr(node, "byteOffset", None),
+                    "type": str(getattr(typ, "baseType", "")),
+                    "members": getattr(typ, "members", None)}
         offset = node.get("byteOffset")
-        offset = base + int(offset) if offset is not None else base
+        if not isinstance(offset, int) or offset < 0:
+            continue
+        offset += base
         if node.get("name") == name:
             return offset, node
+        typ = node.get("type")
+        members = typ.get("members") if isinstance(typ, dict) else None
         found, hint = _find_named_variable(
-            node.get("members") or node.get("variables") or [], name, offset)
+            node.get("members") or node.get("variables") or members, name, offset)
         if found is not None:
             return found, hint
     return None, None
@@ -1714,7 +1736,8 @@ def _resolve_named_edits(edits, block, variables):
     for edit in edits or []:
         edit = dict(edit)
         if edit.get("offset") is None and edit.get("name"):
-            pools = [(block or {}).get("variables"), variables]
+            pools = [block.get("variables") if isinstance(block, dict) else None,
+                     variables]
             offset, node = None, None
             for pool in pools:
                 offset, node = _find_named_variable(pool, edit["name"])
@@ -1724,7 +1747,7 @@ def _resolve_named_edits(edits, block, variables):
                 known = [v.get("name") for pool in pools for v in (pool or [])
                          if isinstance(v, dict) and v.get("name")]
                 raise OpError("not_found",
-                              "No constant variable named %r. Known: %s"
+                              "No verified byte offset for %r. Known: %s"
                               % (edit["name"], known[:32]),
                               "Pass offset explicitly, or check cbuffer_contents.")
             edit["offset"] = offset
@@ -1764,7 +1787,8 @@ def op_cbuffer_edit(state, params):
     _set_event(state, session, params.get("event_id"))
     # Resolve the bound constant buffer through the existing cbuffer op.
     slot = int(params.get("slot") or 0)
-    info = op_cbuffer(state, dict(params, slot=slot))
+    reflection = []
+    info = op_cbuffer(state, dict(params, slot=slot), reflection=reflection)
     buffer_id = _resource_id(rd, info["buffer_id"], session)
     base_offset = int(info.get("offset") or 0)
     length = int(info.get("length") or 0)
@@ -1773,7 +1797,7 @@ def op_cbuffer_edit(state, params):
         raise OpError("no_data", "Bound constant buffer returned no bytes at "
                       "offset %d length %d" % (base_offset, length))
     edits = _resolve_named_edits(params.get("edits") or [],
-                                 info.get("block"), info.get("variables"))
+                                 {"variables": reflection}, info.get("variables"))
     patched, diff = _patch_bytes(data, edits)
     out = {"mode": mode, "buffer_id": str(buffer_id), "slot": slot,
            "base_offset": base_offset, "size_bytes": len(data), "diff": diff,

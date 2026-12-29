@@ -428,6 +428,9 @@ class SyntheticBackend:
                     "marker_path": ["ShadowPass"]},
                    {"event_id": 30, "duration": 0.0012, "name": "Draw Mesh Hero",
                     "marker_path": ["GBufferPass"]}]
+        if params.get("by_pass"):
+            return {"pass_ms": {t["marker_path"][0]: t["duration"] * 1000
+                                for t in timings}, "evidence": "synthetic"}
         return {"timings": timings, "page": {"total": 2, "offset": 0, "limit": 50,
                 "returned": 2, "has_more": False},
                 "unit": "seconds", "evidence": "synthetic"}

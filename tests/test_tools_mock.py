@@ -77,6 +77,7 @@ class MockEndToEndTest(unittest.TestCase):
                             "tolerance": 0.001},
                            {"kind": "clean"}]})
         self.assertTrue(verdict["passed"], verdict)
+        self.assertEqual(verdict["evidence"], "synthetic")
 
     def test_export_and_report_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,6 +266,7 @@ class V13AbsorptionTest(unittest.TestCase):
             "capture_id": self.cid, "width": 4, "height": 4,
             "channel_mode": "luma", "threshold": 0.1})
         self.assertEqual(result["total_hits"], 16)
+        self.assertEqual(result["evidence"], "synthetic")
         clean = call(self.router, "probe_texture_regions", {
             "capture_id": self.cid, "width": 4, "height": 4,
             "channel_mode": "nan_inf"})
@@ -287,6 +289,9 @@ class V13AbsorptionTest(unittest.TestCase):
         summary = call(self.router, "investigation", {
             "action": "summary", "investigation_id": "case1"})
         self.assertEqual(summary["evidence_count"], 1)
+        self.assertEqual(summary["entries"][0]["note"], "GBuffer draw writes the black region")
+        self.assertEqual(summary["evidence"], "derived")
+        self.assertIn("case1", call(self.router, "investigation", {"action": "list"})["investigations"])
         self.assertEqual(summary["title"], "black frame")
         call(self.router, "investigation",
              {"action": "close", "investigation_id": "case1"})
@@ -387,6 +392,30 @@ class V15IterationTest(unittest.TestCase):
         self.assertIn("probe_nan_inf", result)
         self.assertTrue(result["next_steps"])
 
+    def test_failed_fragment_and_nonfinite_pixel(self):
+        history = {"modifications": [{"eventId": 30, "passed": True},
+                                     {"eventId": 31, "passed": False}]}
+        sample = {"pixels": [[{"floatValue": ["NaN", 0, 0, 1]}]], "evidence": "synthetic"}
+        args = {"capture_id": self.cid, "x": 1, "y": 1}
+        with patch.object(self.router._mock, "op_pixel_history", return_value=history), \
+                patch.object(self.router._mock, "op_sample_region", return_value=sample):
+            trace = call(self.router, "trace_bad_pixel", args)
+            region = call(self.router, "region_query", args)
+        self.assertEqual(trace["last_writer_event"], 30)
+        self.assertEqual([w["event_id"] for w in region["writers"]], [30])
+        self.assertEqual(trace["probe_nan_inf"]["total_hits"], 1)
+        self.assertEqual(trace["probe_local_outlier"]["channel_mode"], "local_outlier")
+        self.assertIn("NaN/Inf", trace["next_steps"][-1])
+        json.dumps(trace, allow_nan=False)
+
+    def test_debug_ids_survive_out_of_order_close(self):
+        def start():
+            return call(self.router, "shader_debug_session",
+                        {"event_id": 30, "x": 1, "y": 1})["session_id"]
+        first, second = start(), start()
+        call(self.router, "shader_debug_session", {"action": "close", "session_id": first})
+        self.assertNotEqual(start(), second)
+
     def test_shader_debug_session_steps(self):
         started = call(self.router, "shader_debug_session", {
             "capture_id": self.cid, "event_id": 30, "x": 1, "y": 1})
@@ -462,6 +491,14 @@ class RemoteAndProfileTest(unittest.TestCase):
         report = call(router, "profile_report", {"capture_id": cid})
         self.assertTrue(report["rows"])
         self.assertIn("share_pct", report["rows"][0])
+        self.assertEqual(report["rows"][0]["draws"], 2)
+        self.assertEqual(report["evidence"], "synthetic")
+        self.assertEqual(report["total_ms"], 3.3)
+        pages = [{"timings": [{"event_id": 11, "duration": 0.001}],
+                  "page": {"offset": 0, "returned": 1, "has_more": True}},
+                 {"timings": [{"event_id": 30, "duration": 0.002}]}]
+        with patch.object(router._mock, "op_action_timings", side_effect=pages):
+            self.assertEqual(call(router, "profile_report")["total_ms"], 3.0)
 
 
 

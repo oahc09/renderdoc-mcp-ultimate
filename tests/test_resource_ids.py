@@ -165,6 +165,31 @@ class ListResourcesShape(unittest.TestCase):
                          {"ResourceId::116", "ResourceId::168"})
 
 
+class ReplayMetadata(unittest.TestCase):
+    def test_native_passed_and_single_snapshot_totals(self):
+        state, session, controller, _ = _state_and_session()
+        rd = state.require_rd()
+        rd.Subresource = SimpleNamespace
+        rd.GPUCounter = SimpleNamespace(EventGPUDuration=1)
+        controller.PixelHistory = lambda *args: [SimpleNamespace(eventId=2, Passed=lambda: False)]
+        history = ops.op_pixel_history(state, {"resource_id": "116", "x": 0, "y": 0})
+        self.assertIs(history["modifications"][0]["passed"], False)
+        session._actions = [{"event_id": i, "marker_path": ["main"], "name": "draw"}
+                            for i in range(60)]
+        controller.FetchCounters = lambda _: [
+            SimpleNamespace(eventId=i, value=SimpleNamespace(d=0.001)) for i in range(60)]
+        self.assertEqual(ops.op_action_timings(state, {"by_pass": True})["pass_ms"]["main"], 60)
+
+    def test_named_edit_requires_complete_offset_chain(self):
+        edits = [{"name": "x", "values": [1]}]
+        for node in ({"name": "x"}, {"members": [{"name": "x", "byteOffset": 4}]}):
+            with self.assertRaises(ops.OpError):
+                ops._resolve_named_edits(edits, None, [node])
+        child = SimpleNamespace(name="x", byteOffset=4)
+        parent = SimpleNamespace(byteOffset=16, type=SimpleNamespace(members=[child]))
+        self.assertEqual(ops._resolve_named_edits(edits, {"variables": [parent]}, [])[0]["offset"], 20)
+
+
 class ExtensionManifest(unittest.TestCase):
     def test_both_copies_declare_mandatory_extension_api(self):
         root = os.path.join(os.path.dirname(__file__), "..")
