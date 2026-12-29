@@ -107,7 +107,10 @@ renderdoc-mcp-ultimate call assert_check --capture frame.rdc \
 | `RENDERDOC_CMD` | Path to `renderdoccmd` |
 | `RENDERDOC_PYTHON` | Interpreter matching the module ABI (v1.46+ bundles Python 3.8) |
 | `RENDERDOC_MCP_ROOTS` | `os.pathsep`-separated roots confining file access |
-| `RENDERDOC_MCP_TOKEN` | Bearer token required on HTTP |
+| `RENDERDOC_MCP_TOKEN` | Bearer token required for incoming HTTP requests |
+| `RENDERDOC_MCP_REMOTE` | Exact trusted MCP endpoint for `backend=remote`. Without it only explicit loopback URLs are accepted. Redirects are disabled. |
+| `RENDERDOC_MCP_REMOTE_TOKEN` | Outgoing bearer token sent only to the configured endpoint. Use HTTPS or a trusted tunnel for remote traffic. |
+| `RENDERDOC_MCP_READONLY` | Set to `1` to block write tools. Inline reports and texture reads remain available without output paths. |
 | `RENDERDOC_MCP_REGISTRY` | Live-bridge instance registry directory |
 
 ## Safety

@@ -8,7 +8,14 @@
 - `profile_report` (full): RGP-style per-pass timing table with
   share-of-frame and optional CSV.
 
-Tool counts: core 31 / full 66 / expert 68. Tests: 66.
+- Restrict remote destinations, separate outbound authentication, map
+  replay operation names to public tools, and enforce read-only output checks.
+- Sum pass timings before pagination, preserve synthetic evidence, filter
+  failed fragments, and run both bad-pixel probes in their requested modes.
+- Keep debug session IDs unique, return paginated investigation entries,
+  and reject named constant edits without verified offsets.
+
+Tool counts: core 31 / full 66 / expert 68. Tests: 72.
 
 ## 1.5.0 — 2026-12-27
 

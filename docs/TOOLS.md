@@ -277,7 +277,7 @@ Diff pipeline state between two events in one capture (what changed between thes
 
 Debugging-session workspace: action=create|pin|focus|summary|list|close. Pin evidence notes as you go, summarize the case later.
 
-- Arguments: `capture_id`, `action`, `investigation_id`, `title`, `focus`, `tool`, `note`, `event_id`, `resource_id`
+- Arguments: `capture_id`, `limit`, `offset`, `action`, `investigation_id`, `title`, `focus`, `tool`, `note`, `event_id`, `resource_id`
 - Required: —
 - Read-only: no
 
@@ -399,7 +399,7 @@ Read raw texture subresource bytes (capped), or save_path to write PNG/DDS/EXR/J
 
 - Arguments: `capture_id`, `event_id`, `resource_id`, `resource_name`, `mip`, `slice`, `sample`, `max_bytes`, `save_path`, `format`
 - Required: —
-- Read-only: yes
+- Read-only: no
 
 ### `post_vs_data`
 
@@ -445,7 +445,7 @@ Structured data chunks: list/search by name (API calls, annotations), or fetch o
 
 Per-event GPU duration (EventGPUDuration), slowest first.
 
-- Arguments: `capture_id`, `limit`, `offset`
+- Arguments: `capture_id`, `limit`, `offset`, `by_pass`
 - Required: —
 - Read-only: yes
 
@@ -511,7 +511,7 @@ Markdown/HTML frame report (overview + findings); optionally written to output_p
 
 - Arguments: `capture_id`, `format`, `output_path`, `checks`
 - Required: —
-- Read-only: yes
+- Read-only: no
 
 ### `batch_analyze`
 
@@ -519,7 +519,7 @@ Open and analyze every .rdc in a directory; per-capture counts and findings. Fai
 
 - Arguments: `directory`, `limit`
 - Required: —
-- Read-only: yes
+- Read-only: no
 
 ### `live_ui`
 
@@ -535,7 +535,7 @@ Replay housekeeping: status (fatal error), clear_cache, reload_debug_info, file_
 
 - Arguments: `capture_id`, `action`
 - Required: —
-- Read-only: yes
+- Read-only: no
 
 ## expert
 

@@ -77,7 +77,12 @@ renderdoc-mcp-ultimate call assert_check --capture frame.rdc \
 
 环境变量：`RENDERDOC_PATH`、`RENDERDOC_MODULE_PATH`、`RENDERDOC_CMD`、
 `RENDERDOC_PYTHON`（与模块 ABI 匹配的解释器，v1.46+ 自带 Python 3.8）、
-`RENDERDOC_MCP_ROOTS`（文件访问根目录限制）、`RENDERDOC_MCP_TOKEN`。
+`RENDERDOC_MCP_ROOTS`（文件访问根目录限制）、`RENDERDOC_MCP_TOKEN`（仅限入站 HTTP 认证）。
+
+使用 `backend=remote` 跨机回放时，将 `RENDERDOC_MCP_REMOTE` 设为可信服务的完整 MCP 地址，
+用 `RENDERDOC_MCP_REMOTE_TOKEN` 单独配置出站认证。建议使用 HTTPS 或可信隧道。
+如果传入 `remote_url`，必须与配置完全一致。未配置时仅允许本机回环地址，不跟随重定向。
+`RENDERDOC_MCP_READONLY=1` 禁止写操作，仍可直接返回报告和纹理数据。
 
 ## 验证状态（诚实标注）
 
