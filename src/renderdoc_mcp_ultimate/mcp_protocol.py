@@ -230,12 +230,6 @@ class McpProtocol:
                           "Tool %s needs profile %s (server profile: %s)"
                           % (name, tool.profile, self.profile),
                           "Restart with --profile %s" % tool.profile)
-        import os as _os
-        if _os.environ.get("RENDERDOC_MCP_READONLY") and not tool.read_only:
-            raise OpError("read_only_mode",
-                          "Server is in read-only mode "
-                          "(RENDERDOC_MCP_READONLY); %s is a write tool" % name,
-                          "Restart without the env var to allow writes.")
         result = tool.handler(self.router, arguments)
         if not isinstance(result, dict):
             result = {"result": result}

@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -348,6 +349,21 @@ class V14IterationTest(unittest.TestCase):
                                       "arguments": {"capture_id": self.cid}}})
         self.assertFalse(ok["result"].get("isError", False))
 
+    def test_readonly_allows_inline_results_only(self):
+        with patch.dict(os.environ, RENDERDOC_MCP_READONLY="1"), tempfile.TemporaryDirectory() as tmp:
+            for name, key in (("generate_report", "output_path"), ("read_texture", "save_path"),
+                              ("profile_report", "output")):
+                self.assertFalse(tool_by_name(name).read_only)
+                args = {"capture_id": self.cid, "resource_id": "104"}
+                self.assertTrue(call(self.router, name, args))
+                with self.assertRaises(OpError) as err:
+                    call(self.router, name, dict(args, **{key: os.path.join(tmp, "out")}))
+                self.assertEqual(err.exception.code, "read_only_mode")
+            with self.assertRaises(OpError) as err:
+                call(self.router, "replay_control", {"action": "clear_cache"})
+            self.assertEqual(err.exception.code, "read_only_mode")
+            self.assertFalse(os.listdir(tmp))
+
     def test_dossier_budget_truncates_bindings(self):
         dossier = call(self.router, "event_dossier", {
             "capture_id": self.cid, "event_id": 30, "max_chars": 10})
@@ -392,6 +408,19 @@ class V15IterationTest(unittest.TestCase):
 class RemoteAndProfileTest(unittest.TestCase):
     """Split-client remote backend over loopback HTTP + profile report."""
 
+    def test_remote_auth_is_bound_to_configured_endpoint(self):
+        from renderdoc_mcp_ultimate.backends.remote import RemoteBackend
+        url = "http://127.0.0.1:9000/mcp"
+        with patch.dict(os.environ, RENDERDOC_MCP_TOKEN="local",
+                        RENDERDOC_MCP_REMOTE="", RENDERDOC_MCP_REMOTE_TOKEN="outgoing"):
+            self.assertIsNone(RemoteBackend(url).token)
+            with self.assertRaises(OpError):
+                RemoteBackend("https://unconfigured.invalid/mcp")
+            os.environ["RENDERDOC_MCP_REMOTE"] = url
+            self.assertEqual(RemoteBackend().token, "outgoing")
+            with self.assertRaises(OpError):
+                RemoteBackend(url + "/other")
+
     def test_remote_backend_round_trip(self):
         import threading
         from http.server import ThreadingHTTPServer
@@ -400,13 +429,17 @@ class RemoteAndProfileTest(unittest.TestCase):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), transports._Handler)
         httpd.router = server_router
         httpd.profile = "full"
-        httpd.token = None
+        httpd.token = "outgoing"
         httpd.debug = False
         httpd.sessions = {}
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         try:
             url = "http://127.0.0.1:%d/mcp" % httpd.server_address[1]
+            env = patch.dict(os.environ, RENDERDOC_MCP_REMOTE=url,
+                             RENDERDOC_MCP_REMOTE_TOKEN="outgoing", RENDERDOC_MCP_TOKEN="local")
+            env.start()
+            self.addCleanup(env.stop)
             router = BackendRouter()
             opened = call(router, "open_capture",
                           {"path": "synthetic.rdc", "backend": "remote",
@@ -414,8 +447,13 @@ class RemoteAndProfileTest(unittest.TestCase):
             cid = opened["capture_id"]
             overview = call(router, "frame_overview", {"capture_id": cid})
             self.assertIn("api", overview)
+            for name in ("get_bindings", "disassemble_shader", "cbuffer_contents",
+                         "sample_texture_region", "post_vs_data", "mesh_info"):
+                result = call(router, name, {"capture_id": cid, "event_id": 30})
+                self.assertEqual(result["evidence"], "synthetic", name)
         finally:
             httpd.shutdown()
+            httpd.server_close()
 
     def test_profile_report_rows_and_csv(self):
         router = BackendRouter(mock=True)

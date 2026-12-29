@@ -81,6 +81,7 @@ class HttpTest(unittest.TestCase):
         self.server.token = "secret"
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self.post({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        ctx.exception.close()
         self.assertEqual(ctx.exception.code, 401)
         status, _, _ = self.post({"jsonrpc": "2.0", "id": 1, "method": "ping"},
                                  {"Authorization": "Bearer secret"})

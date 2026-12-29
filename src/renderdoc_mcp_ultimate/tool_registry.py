@@ -44,10 +44,24 @@ class Tool:
         self.name = name
         self.description = description
         self.schema = schema
-        self.handler = handler
+        self._handler = handler
         self.profile = profile
         self.read_only = read_only
         self.destructive = destructive
+
+    def handler(self, router, args):
+        # Keep MCP annotations conservative but allow in-memory reports/reads.
+        output_arg = {"generate_report": "output_path", "profile_report": "output",
+                      "read_texture": "save_path"}.get(self.name)
+        writes = bool(args.get(output_arg)) if output_arg else not self.read_only
+        if self.name == "replay_control":
+            writes = (args.get("action") or "status") != "status"
+        if os.environ.get("RENDERDOC_MCP_READONLY") and writes:
+            raise OpError("read_only_mode", "RENDERDOC_MCP_READONLY blocks writes by %s"
+                          % self.name)
+        if self.name == "read_texture" and writes:
+            args = dict(args, save_path=router.check_path(args["save_path"], write=True))
+        return self._handler(router, args)
 
     def to_mcp(self):
         return {"name": self.name, "description": self.description,
@@ -1107,7 +1121,7 @@ TOOLS = [
          _obj({"path": _s("Path to .rdc file. Omit to attach live."),
                "backend": {"type": "string", "enum": ["auto", "headless", "live", "synthetic", "remote"]},
                "remote_url": _s("Remote replay server URL (backend=remote; "
-                              "or env RENDERDOC_MCP_REMOTE)."),
+                              "loopback or exact RENDERDOC_MCP_REMOTE URL)."),
                "window_id": _i("Live window id when several qrenderdoc windows are open."),
                "capture_id": _s("Optional explicit handle name."),
                "api_validation": _b("Replay with API validation (debug messages)."),
@@ -1248,7 +1262,7 @@ TOOLS = [
                "sample": _i("Sample."), "max_bytes": _i("Cap returned bytes."),
                "save_path": _s("Write image file instead of returning bytes."),
                "format": _s("png|dds|exr|jpg|hdr|bmp|tga.")}),
-         _op("read_texture")),
+         _op("read_texture"), read_only=False),
     Tool("post_vs_data", "Post-transform mesh data (VSOut/GSOut/MeshOut...): format, "
          "optionally raw vertex/index bytes.",
          _obj({**CAP, **EVENT, "stage": _s("MeshDataStage, e.g. VSOut, MeshOut."),
@@ -1388,11 +1402,11 @@ TOOLS = [
          _obj({**CAP, "format": {"type": "string", "enum": ["markdown", "html"]},
                "output_path": _s("Write report here instead of returning it."),
                "checks": {"type": "array", "items": {"type": "string"}}}),
-         _report),
+         _report, read_only=False),
     Tool("batch_analyze", "Open and analyze every .rdc in a directory; per-capture "
          "counts and findings. Failures are reported, not hidden.",
          _obj({"directory": _s("Directory of captures."), "limit": _i("Max captures.")}),
-         _batch),
+         _batch, read_only=False),
     Tool("live_ui", "Live qrenderdoc UI control: status, goto_event, view_texture. "
          "Requires the bridge extension.",
          _obj({"action": {"type": "string",
@@ -1407,7 +1421,7 @@ TOOLS = [
          _obj({**CAP, "action": {"type": "string",
                                  "enum": ["status", "clear_cache",
                                           "reload_debug_info", "file_changed"]}}),
-         _op("replay_control")),
+         _op("replay_control"), read_only=False),
     Tool("search_api", "Search the running renderdoc module + ReplayController methods "
          "by name; always matches the installed RenderDoc version.",
          _obj({"query": _s("Substring, e.g. Descriptor, Debug, Counter."),
